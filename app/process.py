@@ -5,6 +5,7 @@ import os
 import re
 import socket
 import subprocess
+import time
 from ctypes import wintypes
 
 from app.winsub import run
@@ -12,6 +13,11 @@ from app.winsub import run
 from PySide6.QtCore import QProcess, QProcessEnvironment, QObject, Signal, QTimer
 
 from app.config import VRAM_MODES
+
+# 端口被占时的重测等待秒数（0.8.42 端口误报修复）：进程刚退出、netstat 还
+# 残留一行的瞬时占用，等 1.5s 会自己释放——消掉「刚停就报被占」的误报。
+# 只在「端口被占」这个低频分支 sleep；测试桩成 0。
+_PORT_RETEST_WAIT = 1.5
 
 
 def port_in_use(port: int, host: str = "127.0.0.1") -> bool:
@@ -222,6 +228,51 @@ def process_image_name(pid: int) -> str:
             _k32.CloseHandle(hproc)
     except Exception:
         return ""
+
+
+def port_holders(port: int) -> list:
+    """[{pid, image, name}] — 占用 port 的监听进程及映像（name=basename）
+
+    映像查询失败（权限/进程刚退）时 image/name 为空串，调用方按需
+    退化成「PID x」文案。同一 pid 监听多地址（0.0.0.0/[::]）只报一次。
+    """
+    res = []
+    seen = set()
+    for pid, p in _netstat_listening():
+        if p != int(port) or pid in seen:
+            continue
+        seen.add(pid)
+        img = process_image_name(pid)
+        res.append({"pid": pid, "image": img,
+                    "name": os.path.basename(img) if img else ""})
+    return res
+
+
+def reclaim_port(port: int, exclude_pids: set) -> tuple:
+    """清掉占住 port 的残留 python 进程（0.8.42 端口误报修复）。
+
+    判定与 scan_orphans 完全同判：映像 basename 以 python 开头 且 pid 不在
+    exclude_pids（在管实例）→ 上次会话残留 → kill_tree 清理。用户手动启动的
+    非 python 程序、其他在管实例一律不碰。
+
+    返回 (cleared, remaining)：
+      cleared   — [{pid, image}] 本轮 kill_tree 清掉的；
+      remaining — [{pid, image, name}] 没杀的占用者（在管实例/外部程序）。
+    """
+    exclude = {int(p) for p in (exclude_pids or set())}
+    # 永不杀自己：管理器/测试进程本身也是 python 映像，占着端口时
+    # （如 e2e_port_bump 的占位 socket）杀了就等于自杀
+    exclude.add(os.getpid())
+    cleared, remaining = [], []
+    for h in port_holders(port):
+        pid = int(h["pid"])
+        img = h.get("image") or ""
+        if os.path.basename(img).lower().startswith("python") and pid not in exclude:
+            kill_tree(pid)                      # 同步 taskkill（自带等待）
+            cleared.append({"pid": pid, "image": img})
+        else:
+            remaining.append(h)
+    return cleared, remaining
 
 
 def scan_orphans(instances, exclude_pids=None) -> list:
@@ -516,11 +567,14 @@ class ComfyProcess(QObject):
     state_changed = Signal(bool)    # 运行状态变化（True=运行中）
     ready = Signal(int)             # 服务就绪（参数=实际端口），每轮启动一次
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, managed_pids=None):
+        """managed_pids: callable -> set，返回在管实例运行中 pid 集合
+        （端口残留清理的排除集，防误杀用户双开的另一实例）；None → 空集"""
         super().__init__(parent)
         self._proc: QProcess | None = None
         self._buf = ""
         self._pid = None
+        self._managed_pids = managed_pids
         # 就绪轮询：启动后探测 HTTP 端口
         self._ready_timer = QTimer(self)
         self._ready_timer.setInterval(1000)
@@ -609,9 +663,15 @@ class ComfyProcess(QObject):
                             f"[ComfyHub] ⚠️ 插件方案应用失败：{out.get('errors')}")
         except Exception as e:
             self.log_line.emit(f"[ComfyHub] 插件方案处理异常（不影响启动）：{e}")
-        # ★ 端口被占用 → 自动顺延下一个空闲端口（最多顺延 10 个）
-        #   ComfyUI 本体遇到占用是直接崩退出、不会跳（server.py TCPSite 绑定异常），
-        #   由管理器在启动前替它选好空闲端口；打开网页/就绪提示按实际端口走
+        # ★ 端口被占用 → 三段处理（0.8.42 端口误报修复）：
+        #   ① 等 _PORT_RETEST_WAIT 重测——进程刚退出、netstat 残留一行的
+        #      瞬时占用会自己释放，消掉「刚停就报被占」的误报；
+        #   ② reclaim_port 清上次会话残留的 python 进程（在管实例/外部程序
+        #      一律不碰），清掉后用回原端口；
+        #   ③ 仍被占（真外部程序/在管实例）→ 顺延下一个空闲端口（最多 10 个），
+        #      日志报占用者映像名。ComfyUI 本体遇到占用是直接崩退出、不会跳
+        #      （server.py TCPSite 绑定异常），由管理器替它选好空闲端口；
+        #      打开网页/就绪提示按实际端口走
         port = int(inst.get("port") or 8188)
         # 一次 netstat 快照判占用（2026-11-02：连打十几次 connect_ex 在
         # 「关闭端口不秒拒」的机器上会冻结 UI 数秒，改为一次子进程取全景）
@@ -620,17 +680,58 @@ class ComfyProcess(QObject):
             listening.setdefault(_p, []).append(_pid)
         if port in listening:
             orig = port
-            holder = ",".join(str(x) for x in listening.get(orig, [])) or "?"
-            port = next((p for p in range(orig + 1, orig + 11)
-                         if p not in listening), None)
-            if port is None:
+            # ① 瞬时占用重测（只在被占这个低频分支阻塞；测试桩成 0）
+            time.sleep(_PORT_RETEST_WAIT)
+            listening = {}
+            for _pid, _p in _netstat_listening():
+                listening.setdefault(_p, []).append(_pid)
+            if orig not in listening:
                 self.log_line.emit(
-                    f"[ComfyHub] ❌ 端口 {orig} 起连续 10 个均被占用，"
-                    "请手动更换启动端口。")
-                return
-            self.log_line.emit(
-                f"[ComfyHub] ⚠️ 配置端口 {orig} 已被占用（PID {holder}），"
-                f"已自动顺延到 {port}；打开网页将按实际端口 {port} 走。")
+                    f"[ComfyHub] 端口 {orig} 占用已自行释放，沿用原端口")
+            else:
+                # ② 清残留 python 进程（判定与 scan_orphans 同判；
+                #    managed_pids=在管实例 pid，防误杀用户双开的另一实例；
+                #    自身 pid 由 reclaim_port 内部兜底排除）
+                managed = (set(self._managed_pids())
+                           if callable(self._managed_pids) else set())
+                cleared, _remaining = reclaim_port(orig, managed)
+                listening = {}
+                for _pid, _p in _netstat_listening():
+                    listening.setdefault(_p, []).append(_pid)
+                if orig not in listening:
+                    if cleared:
+                        desc = "、".join(
+                            f"PID {c['pid']}（{c.get('image') or '未知映像'}）"
+                            for c in cleared)
+                        self.log_line.emit(
+                            f"[ComfyHub] 已清理残留进程 {desc}，"
+                            f"沿用原端口 {orig}")
+                    else:
+                        # 快照与 reclaim 之间占用者自己退了
+                        self.log_line.emit(
+                            f"[ComfyHub] 端口 {orig} 占用已自行释放，"
+                            "沿用原端口")
+            if orig in listening:
+                # ③ 仍被占（真外部程序/在管实例/清完没立即释放）→ 顺延
+                holders = port_holders(orig) or [
+                    {"pid": p, "image": "", "name": ""}
+                    for p in listening.get(orig, [])]
+                parts = []
+                for h in holders:
+                    nm = h.get("name") or ""
+                    pid = h.get("pid")
+                    parts.append(f"{nm}（PID {pid}）" if nm else f"PID {pid}")
+                desc = "、".join(parts) or "?"
+                port = next((p for p in range(orig + 1, orig + 11)
+                             if p not in listening), None)
+                if port is None:
+                    self.log_line.emit(
+                        f"[ComfyHub] ❌ 端口 {orig} 起连续 10 个均被占用，"
+                        "请手动更换启动端口。")
+                    return
+                self.log_line.emit(
+                    f"[ComfyHub] ⚠️ 配置端口 {orig} 已被 {desc} 占用，"
+                    f"已自动顺延到 {port}；打开网页将按实际端口 {port} 走。")
         self._port = port
         self._ready_announced = False
         self._browser_on_ready = (bool(inst.get("auto_open_browser", True))

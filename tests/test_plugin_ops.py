@@ -127,6 +127,10 @@ def main():
     subprocess.run = boom          # 炸弹守卫：裸调即炸
     winsub.run = fake_hidden       # winsub.run 记录取代真执行
     try:
+        # trash_path 有幂等守卫（路径不存在直接 return，shell.trash_path docstring），
+        # 桩必须先建目录才走得到 powershell 调用（QA 2026-11-26：守卫是预期行为，
+        # test_toolbench_registry 还正向断言它——不改实现，改桩）
+        os.makedirs(os.path.join(tmp, "SomePlugin"), exist_ok=True)
         pp.PluginsPage._trash_dir(os.path.join(tmp, "SomePlugin"))
         check("走 winsub.run 且传 powershell 回收站命令",
               len(calls) == 1 and "powershell" in calls[0][0][0]
@@ -144,6 +148,7 @@ def main():
         returncode=1, stdout="", stderr="access denied")
     try:
         try:
+            os.makedirs(os.path.join(tmp, "X"), exist_ok=True)   # 同 [1]：先建目录过幂等守卫
             pp.PluginsPage._trash_dir(os.path.join(tmp, "X"))
             check("失败抛 RuntimeError", False, "未抛异常")
         except RuntimeError as e:
@@ -243,6 +248,9 @@ def main():
     fake5._trash_dir = pp.PluginsPage._trash_dir
     _bind(fake5, "_op_uninstall")
     try:
+        # _op_row_data 给的目录不存在 → trash_path 幂等守卫会直接 return（calls=[]），
+        # 先建目录才能真正走到 winsub 回收站调用（同 [1]，QA 2026-11-26）
+        os.makedirs(os.path.join(tmp, "DemoPlugin"), exist_ok=True)
         fake5._op_uninstall(0)
         check("卸载走 winsub（powershell 回收站）",
               len(winsub_calls) == 1 and "powershell" in winsub_calls[0][0],

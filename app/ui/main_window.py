@@ -33,6 +33,7 @@ NAV_ITEMS = [
     ("📦", "模型库"),
     ("🧬", "工作流"),
     ("🤖", "AI 助手"),
+    ("🧰", "工具台"),
     ("🖥️", "控制台"),
     ("⚙️", "系统设置"),
 ]
@@ -200,6 +201,7 @@ class MainWindow(QMainWindow):
         self._tunnel_worker = None
         self._insecure_shown = set()    # 本会话已提示过明文告警的实例 id（D3 只提示一次）
         self._quit_direct = False    # 托盘「退出」直通标志（防被关闭行为「最小化」分支截胡）
+        self._gpu_monitor = None     # 显卡监控栏（0.8.42 T02）：Tool 顶层窗，退出必须显式关
 
         central = _Backdrop()
         central.setObjectName("Backdrop")   # QSS 里 #Backdrop 需透明（自定义主题露图片）
@@ -342,6 +344,7 @@ class MainWindow(QMainWindow):
         from app.ui.pages.models_page import ModelsPage
         from app.ui.pages.workflow_page import WorkflowPage
         from app.ui.pages.ai_page import AiPage
+        from app.ui.pages.toolbench_page import ToolbenchPage
         from app.ui.pages.console_page import ConsolePage
         from app.ui.pages.settings_page import SettingsPage
 
@@ -352,12 +355,14 @@ class MainWindow(QMainWindow):
         self.models_page = ModelsPage(self.cfg, self)
         self.workflow_page = WorkflowPage(self.cfg, self)
         self.ai_page = AiPage(self.cfg, self)
+        self.toolbench_page = ToolbenchPage(self.cfg, self)
         self.console_page = ConsolePage(self.cfg, self)
         self.settings_page = SettingsPage(self.cfg, self)
 
         for w in (self.home_page, self.comfyui_page, self.plugins_page,
                   self.env_page, self.models_page, self.workflow_page,
-                  self.ai_page, self.console_page, self.settings_page):
+                  self.ai_page, self.toolbench_page, self.console_page,
+                  self.settings_page):
             self.stack.addWidget(w)
 
         # AI 触发的模型下载：状态栏提示一句去哪看进度
@@ -421,6 +426,9 @@ class MainWindow(QMainWindow):
         # ---------- 主题与语言（2026-11-01）----------
         self._apply_theme()
         self.settings_page.sig_saved.connect(self._apply_theme)   # 设置页保存后实时重绘
+        # 显卡监控栏（0.8.42 T02）：保存后即时创建/销毁；启动时按设置建一次
+        self.settings_page.sig_saved.connect(self._sync_gpu_monitor)
+        self._sync_gpu_monitor()
         self._init_theme_watch()
         self._apply_dwm_chrome()
         from app.i18n import apply_language
@@ -435,6 +443,36 @@ class MainWindow(QMainWindow):
             lambda _idx: polish_styled_bg(self.stack.currentWidget()))
 
     # ---------- 主题 ----------
+    def _sync_gpu_monitor(self):
+        """按 settings.gpu_monitor_enabled 创建/销毁显卡监控栏（0.8.42 T02）
+
+        首次启用且停靠屏未记过 → 写入主窗所在屏名并落盘（此后固定；
+        设计 §11-1：无换屏 UI）。收进托盘不关（用户收托盘时仍想看 GPU），
+        只有真正退出才在 closeEvent / 托盘退出两处显式关（双保险）。
+        """
+        st = self.cfg.setdefault("settings", {})
+        enabled = bool(st.get("gpu_monitor_enabled"))
+        mon = getattr(self, "_gpu_monitor", None)
+        if not enabled:
+            if mon is not None:
+                mon.close()
+                self._gpu_monitor = None
+            return
+        if mon is None:
+            if not str(st.get("gpu_monitor_screen") or ""):
+                try:
+                    st["gpu_monitor_screen"] = self.screen().name()
+                    from app.config import save_config
+                    save_config(self.cfg)
+                except Exception:               # noqa: BLE001
+                    pass
+            from app.ui.gpu_monitor import GpuMonitor
+            mon = GpuMonitor(self, self.cfg)
+            self._gpu_monitor = mon
+            mon.show_dock()
+        else:
+            mon.show_dock()     # 设置保存后重贴（可能换了屏/主题）
+
     def _apply_theme(self):
         """应用主题 QSS + 同步背景层；自定义模式才传图片路径"""
         from PySide6.QtWidgets import QApplication
@@ -479,7 +517,7 @@ class MainWindow(QMainWindow):
                 light=bool(info.get("custom_light")))
         for page in (self.home_page, self.comfyui_page, self.plugins_page,
                      self.env_page, self.models_page, self.workflow_page,
-                     self.console_page, self.settings_page):
+                     self.toolbench_page, self.console_page, self.settings_page):
             if custom:
                 page.setObjectName("PageScrim")
                 page.setAttribute(Qt.WA_StyledBackground, True)
@@ -823,6 +861,14 @@ class MainWindow(QMainWindow):
         close() 返回 False 表示 closeEvent 被拦截（用户在确认框点了否），此时不退。
         """
         self._quit_direct = True
+        # 显卡监控栏（0.8.42 T02）双保险之二：托盘退出也显式关，
+        # 即使 closeEvent 被哪条分支截住，小条也不会漏网
+        if getattr(self, "_gpu_monitor", None) is not None:
+            try:
+                self._gpu_monitor.close()
+            except Exception:                   # noqa: BLE001
+                pass
+            self._gpu_monitor = None
         if self.close():
             from PySide6.QtCore import QCoreApplication
             QCoreApplication.quit()
@@ -1453,6 +1499,14 @@ class MainWindow(QMainWindow):
             if r != QMessageBox.Yes:
                 event.ignore()
                 return
+        # 显卡监控栏（0.8.42 T02）：Tool 窗不计入 quitOnLastWindowClosed，
+        # 退出路径必须显式关，否则可能残留小条或反过来挡住退出（§4.1 双保险之一）
+        if getattr(self, "_gpu_monitor", None) is not None:
+            try:
+                self._gpu_monitor.close()
+            except Exception:                   # noqa: BLE001
+                pass
+            self._gpu_monitor = None
         self.procs.stop_all()
         # 隧道先于监听线程收掉：它是进程内转发（无线程池外泄），但必须显式关监听、
         # 清注册表覆盖，否则退出后「127.0.0.1:8189 还在 listen」会假装实例还活着。

@@ -41,7 +41,8 @@ os.makedirs(OUT, exist_ok=True)
 
 NAMES = {NAV.HOME: "home", NAV.COMFYUI: "comfyui", NAV.PLUGINS: "plugins",
          NAV.ENV: "env", NAV.MODELS: "models", NAV.WORKFLOW: "workflow",
-         NAV.AI: "ai", NAV.CONSOLE: "console", NAV.SETTINGS: "settings"}
+         NAV.AI: "ai", NAV.TOOLS: "tools", NAV.CONSOLE: "console",
+         NAV.SETTINGS: "settings"}
 
 
 def pump(sec):

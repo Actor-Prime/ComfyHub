@@ -27,7 +27,9 @@ class ProcManager:
     def get(self, inst: dict) -> ComfyProcess:
         iid = inst["id"]
         if iid not in self._procs:
-            proc = ComfyProcess()
+            # managed_pids：端口残留清理的排除集（0.8.42），防误杀
+            # 用户双开的另一在管实例
+            proc = ComfyProcess(managed_pids=self.running_pids)
             proc.log_line.connect(
                 lambda line, iid=iid: self.append_log(iid, line))
             # 服务就绪后再看日志：插件 import 失败在启动早期就打完了，

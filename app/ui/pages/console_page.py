@@ -29,7 +29,8 @@ _COLOR_RULES = [
 ]
 # 0.8.40：`[远程启动 xx]` / `[远程停止 xx]` / `[隧道 xx]` 也归「本软件操作」色，
 # 免得远程任务的输出被当成远端 ComfyUI 的日志（前缀里有实例名，用 [^\]]* 带过）
-_SELF_PREFIX = re.compile(r"^\[(ComfyHub|计划|插件|工具|救援|远程[^\]]*|隧道[^\]]*)\]")
+# 0.8.42：`[工具台 …]`（生成/启动过程日志）同理归自身色 —— 前缀带动作名，用 [^\]]* 带过
+_SELF_PREFIX = re.compile(r"^\[(ComfyHub|计划|插件|工具[^\]]*|救援|远程[^\]]*|隧道[^\]]*)\]")
 # 外部环境注入的删除防护层日志（如 WorkBuddy safe-delete shim），不是本软件错误——降噪显示
 _ENV_NOISE = re.compile(r"\[safe-delete\]|SAFE_DELETE_", re.I)
 

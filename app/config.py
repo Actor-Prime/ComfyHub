@@ -1,4 +1,4 @@
-APP_VERSION = "0.8.41"
+APP_VERSION = "0.8.42"
 
 # -*- coding: utf-8 -*-
 """配置管理：多实例配置持久化 + 自动探测本机 ComfyUI"""
@@ -223,6 +223,10 @@ _SETTINGS_DEFAULTS = {
     "remote_cleanup_policy": "days",      # days / size
     "remote_cleanup_days": 30,
     "remote_cleanup_max_gb": 10,
+    # 显卡监控栏（0.8.42）：enabled=开关（默认关）；screen=停靠屏 QScreen.name()，
+    # 运行期由主窗写入（UI 不编辑，不进 _collect_settings，先例 remote_output_dir）
+    "gpu_monitor_enabled": False,
+    "gpu_monitor_screen": "",
 }
 _SETTINGS_CLAMPS = {"remote_cleanup_days": (30, 1, 365),
                     "remote_cleanup_max_gb": (10, 1, 500)}
@@ -254,6 +258,15 @@ def _sanitize_settings(cfg: dict) -> bool:
         changed = True
     if not isinstance(st.get("remote_cleanup_enabled"), bool):
         st["remote_cleanup_enabled"] = _as_bool(st.get("remote_cleanup_enabled"))
+        changed = True
+    # 显卡监控栏两键归一（0.8.42）：bool 走 _as_bool（手改配置 "false" 不能变 True）；
+    # 屏名必须是 str（None → 空串，其余 str()），空串 = 跟随主窗所在屏
+    if not isinstance(st.get("gpu_monitor_enabled"), bool):
+        st["gpu_monitor_enabled"] = _as_bool(st.get("gpu_monitor_enabled"))
+        changed = True
+    scr = st.get("gpu_monitor_screen")
+    if not isinstance(scr, str):
+        st["gpu_monitor_screen"] = "" if scr is None else str(scr)
         changed = True
     return changed
 

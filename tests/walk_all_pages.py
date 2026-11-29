@@ -98,7 +98,10 @@ def main():
     win.show()
     pump(app, 2.5)   # 等首轮异步（孤儿检查/侧栏刷新）落定
 
-    names = ["home", "comfyui", "plugins", "env", "models", "workflow", "console", "settings"]
+    # 与 app/ui/nav.py 的 NAV 顺序逐项对齐（goto(idx) 按枚举下标走，缺项会错位）：
+    # 0.8.42 补 ai / tools 两页（NAV 共 10 页）
+    names = ["home", "comfyui", "plugins", "env", "models", "workflow",
+             "ai", "tools", "console", "settings"]
     checks = []      # (页名, 检查项, 结果)
 
     # ---------- 逐页走查 ----------

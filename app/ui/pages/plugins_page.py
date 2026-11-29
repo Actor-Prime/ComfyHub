@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from app import instance as inst_lib
 from app import plugin_profiles as pp
 from app import plugin_store as store
+from app import plugin_update_history as puh
 from app.i18n import T
 from app.ui import theme
 from app.config import save_config
@@ -46,18 +47,53 @@ class UpdateAllWorker(QThread):
     sig_log = Signal(str)
     sig_done = Signal(int, int)
 
-    def __init__(self, repos):
+    def __init__(self, repos, inst_id=""):
         super().__init__()
         self.repos = repos
+        # inst_id 为空 → 不记账（兼容既有无参用法与测试，§4.2-2）
+        self.inst_id = inst_id
 
     def run(self):
         ok = 0
+        # 「更新前旧 commit」必须在 git pull 之前抓（拉完旧值就丢了，§1.1 难点）
+        batch = None
+        if self.inst_id:
+            # 单插件（_op_update）自动记 "update"，多插件记 "update_all"
+            action = "update" if len(self.repos) == 1 else "update_all"
+            try:
+                batch = puh.begin_batch(self.inst_id, action)
+            except Exception:       # noqa: BLE001
+                batch = None
         for name, path in self.repos:
             self.sig_log.emit(f"更新 {name} …")
+            old_info = inst_lib.git_repo_info(path)
             success, msg = inst_lib.git_pull_dir(path)
+            new_info = inst_lib.git_repo_info(path)
             self.sig_log.emit(f"  -> {'OK' if success else '失败'}: {msg[:120]}")
             if success:
                 ok += 1
+            if batch is not None:
+                old = str(old_info.get("commit") or "")
+                new = str(new_info.get("commit") or "")
+                if not success:
+                    result, new = "fail", ""
+                elif msg == "已是最新":
+                    result = "up_to_date"
+                elif old and new and new != old:
+                    result = "ok"
+                else:
+                    result = "up_to_date"
+                branch = str(new_info.get("branch") or old_info.get("branch") or "")
+                try:
+                    puh.record_plugin(batch, name, path, old, branch, new, result)
+                except Exception:   # noqa: BLE001
+                    pass
+        if batch is not None:
+            # 整个批次在 worker 末尾一次写盘（跨插件合成一批，§1.1 难点）
+            try:
+                puh.finish_batch(self.inst_id, batch)
+            except Exception:       # noqa: BLE001
+                pass
         self.sig_done.emit(ok, len(self.repos))
 
 
@@ -303,12 +339,15 @@ class PluginsPage(QWidget):
         b_dup.clicked.connect(self._check_duplicates)
         b_upd = QPushButton("🔄 更新全部")
         b_upd.clicked.connect(self._update_all)
+        b_hist = QPushButton("📋 更新记录")
+        b_hist.clicked.connect(self._op_history)
         b_open = QPushButton("打开目录")
         b_open.clicked.connect(self._open_dir)
         b_git = QPushButton("＋ Git URL 安装")
         b_git.clicked.connect(self._install)
         bar.addWidget(b_dup)
         bar.addWidget(b_upd)
+        bar.addWidget(b_hist)
         bar.addWidget(b_open)
         bar.addWidget(b_git)
         root.addLayout(bar)
@@ -492,6 +531,8 @@ class PluginsPage(QWidget):
             tip.append("")
             tip.append("同名节点后加载的会覆盖先加载的，可能出图异常。\n"
                        "禁用其中一个插件，或用「启动模式」互斥启用即可解决。")
+            # 联动（0.8.42 T03 §4.2-5）：静态整句入 i18n，动态前半句不入表
+            tip.append(T("若刚更新过，可到「📋 更新记录」回滚最近一次更新"))
             holder.setToolTip("\n".join(tip))
         elif mismatch:
             holder.setToolTip("该插件当前状态与所选启动模式不一致，点「▶ 应用」同步")
@@ -981,7 +1022,7 @@ class PluginsPage(QWidget):
         if not repos:
             QMessageBox.information(self, "ComfyHub", "没有可更新的 Git 插件")
             return
-        w = UpdateAllWorker(repos)
+        w = UpdateAllWorker(repos, str(inst.get("id") or ""))
         w.sig_log.connect(self._log)
         w.sig_done.connect(lambda ok, t: (
             self._log(f"更新完成 {ok}/{t}"), self.refresh_list()))
@@ -1005,7 +1046,7 @@ class PluginsPage(QWidget):
             QMessageBox.information(self, "提示", "正在执行上一个操作，请稍候")
             return
         self.lb_tip.setText(f"正在更新「{p['name']}」…")
-        w = UpdateAllWorker([(p["name"], p["dir"])])
+        w = UpdateAllWorker([(p["name"], p["dir"])], str(inst.get("id") or ""))
         w.sig_log.connect(self._log)
         w.sig_done.connect(lambda ok, t, n=p["name"]: (
             self.lb_tip.setText(f"「{n}」{'已是最新' if ok else '更新失败'}，详见控制台"),
@@ -1052,14 +1093,23 @@ class PluginsPage(QWidget):
         ans = QMessageBox.question(
             self, "切换版本",
             f"把「{p['name']}」切换到 {ref}？\n\n"
-            "注意：切换后本地改动会被覆盖，且「更新」会拉取该分支的最新提交。")
+            "注意：切换后本地改动会被覆盖，且「更新」会拉取该分支的最新提交。\n"
+            + T("切换后暂勿点更新（会把版本拉回最新）"))
         if ans != QMessageBox.Yes:
             return
         if self._worker and self._worker.isRunning():
             return
+        # 切换前抓旧 commit/branch（记账用，checkout 后旧值就丢了）
+        try:
+            old_info = inst_lib.git_repo_info(p["dir"])
+        except Exception:           # noqa: BLE001
+            old_info = {"commit": "", "branch": ""}
         w = CheckoutWorker(p["dir"], ref_name)
         w.sig_log.connect(self._log)
-        w.sig_done.connect(lambda ok2, msg, n=p["name"]: self._on_checked_out(ok2, msg, n))
+        w.sig_done.connect(lambda ok2, msg, n=p["name"], pp=p,
+                            oc=str(old_info.get("commit") or ""),
+                            ob=str(old_info.get("branch") or ""):
+                            self._on_checked_out(ok2, msg, n, pp, oc, ob))
         swap_worker(self, "_worker", w)
         w.start()
 
@@ -1070,12 +1120,47 @@ class PluginsPage(QWidget):
                 return i
         return None
 
-    def _on_checked_out(self, ok, msg, name):
+    def _on_checked_out(self, ok, msg, name, p=None, old_commit="", old_branch=""):
         self.refresh_list()
         if ok:
             self.lb_tip.setText(f"「{name}」已切换版本（重启 ComfyUI 生效）")
+            # 记 switch_version 批次（0.8.42 T03 §4.2-4）：可经「📋 更新记录」滚回去
+            if p:
+                try:
+                    inst = self._inst() or {}
+                    inst_id = str(inst.get("id") or "")
+                    if inst_id:
+                        new_c = str(inst_lib.git_repo_info(
+                            p["dir"]).get("commit") or "")
+                        batch = puh.begin_batch(inst_id, "switch_version")
+                        puh.record_plugin(batch, name, p["dir"], old_commit,
+                                          old_branch, new_c, "switched")
+                        puh.finish_batch(inst_id, batch)
+                except Exception:   # noqa: BLE001
+                    pass
         else:
             QMessageBox.warning(self, "切换失败", msg[:400])
+
+    def _op_history(self):
+        """「📋 更新记录」批次弹窗（0.8.42 T03）；回滚成功后刷新列表+提示"""
+        inst = self._inst()
+        if not inst:
+            QMessageBox.information(self, "ComfyHub", "先选择实例")
+            return
+        from app.ui.plugin_history_dialog import UpdateHistoryDialog
+
+        def _after(ok, e, n):
+            self.refresh_list()
+            if ok:
+                self.lb_tip.setText(
+                    f"「{n}」已回滚（重启 ComfyUI 生效；暂勿点「更新全部」）")
+            else:
+                # 失败详情已由弹窗警告给出（§4.2 边界表：fetch 失败不记批次）
+                self.lb_tip.setText(f"「{n}」回滚失败")
+
+        dlg = UpdateHistoryDialog(str(inst.get("id") or ""), on_rollback=_after,
+                                  parent=self)
+        dlg.exec()
 
     def _op_open(self, row):
         p = self._op_row_data(row)
@@ -1108,19 +1193,9 @@ class PluginsPage(QWidget):
 
     @staticmethod
     def _trash_dir(path):
-        """用 PowerShell SendTo recycling bin 移入回收站（可恢复，不永久删）"""
-        # 必须走 winsub.run 隐藏窗口：裸 subprocess.run 会弹 CMD 黑窗
-        from app.winsub import run as run_hidden
-        ps = (
-            "Add-Type -AssemblyName Microsoft.VisualBasic; "
-            "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory("
-            f"'{path}', 'OnlyErrorDialogs', 'SendToRecycleBin')"
-        )
-        r = run_hidden(["powershell", "-NoProfile", "-Command", ps],
-                       capture_output=True, timeout=60, text=True,
-                       encoding="utf-8", errors="replace")
-        if r.returncode != 0:
-            raise RuntimeError((r.stderr or "回收站操作失败").strip()[:300])
+        """移入回收站（可恢复，不永久删）—— 原语已抽到 app/shell.trash_path 供工具台复用"""
+        from app.shell import trash_path
+        trash_path(path)
 
     def _install(self):
         inst = self._inst()

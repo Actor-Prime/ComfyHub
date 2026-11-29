@@ -328,6 +328,9 @@ class SettingsPage(QWidget):
             "hf_endpoint": hf_endpoint,
             "tools_dir": tools_dir,
             "close_behavior": self.cb_close.currentData() or "ask",
+            # 显卡监控栏（0.8.42 T02）；gpu_monitor_screen 是运行期键不收集
+            # （UI 不编辑，st.update(pending) 不会覆盖它，先例 remote_output_dir）
+            "gpu_monitor_enabled": bool(self.ck_gpu_mon.isChecked()),
             "ai_enabled": self.ck_ai.isChecked(),
             "ai_provider": str(self.cb_ai_provider.currentData() or "custom"),
             "ai_base_url": self.ed_ai_base.text().strip(),
@@ -545,6 +548,11 @@ class SettingsPage(QWidget):
         tip_close.setWordWrap(True)
         tip_close.setStyleSheet("color:#888;")
         f2.addRow("", tip_close)
+
+        # 显卡监控栏开关（0.8.42 T02）：保存后 sig_saved 即时创建/销毁小条
+        self.ck_gpu_mon = QCheckBox("显示显卡监控栏")
+        self.ck_gpu_mon.setChecked(bool(st.get("gpu_monitor_enabled", False)))
+        f2.addRow("", self.ck_gpu_mon)
         root.addWidget(g2)
 
         # ---- 自定义主题的显隐与初值 ----
@@ -1303,6 +1311,12 @@ class SettingsPage(QWidget):
             self.cb_close.blockSignals(True)
             self.cb_close.setCurrentIndex(idx)
             self.cb_close.blockSignals(False)
+        # 显卡监控栏（0.8.42 T02）：监控栏右键「退出监控」会外部改写此键，
+        # 与 close_behavior 同类，切页回来必须跟上（否则显示旧勾）
+        if hasattr(self, "ck_gpu_mon"):
+            want = bool(st.get("gpu_monitor_enabled", False))
+            if self.ck_gpu_mon.isChecked() != want:
+                self.ck_gpu_mon.setChecked(want)
         # 远程产物统计：走 5 分钟缓存，重复切页不会反复扫盘（PRD E1）
         self._refresh_remote_stats()
 
@@ -1551,6 +1565,7 @@ class SettingsPage(QWidget):
         "mirror": "PyPI 镜像", "gh_proxy": "GitHub 代理", "git_proxy": "Git Clone 代理",
         "hf_endpoint": "模型镜像端点",
         "tools_dir": "共享工具目录", "close_behavior": "关闭按钮行为",
+        "gpu_monitor_enabled": "显卡监控栏",
         "ai_enabled": "AI 接入", "ai_provider": "AI 服务商",
         "ai_base_url": "接口地址", "ai_api_key": "API Key",
         "ai_model": "模型名", "ai_think": "思考强度", "ai_max_tokens": "最大输出",

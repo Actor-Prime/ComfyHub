@@ -436,3 +436,58 @@ class CleanupWorker(QThread):
                    "errors": [str(e)[:200]], "dir": self.path}
         self.sig_done.emit(res)
 
+
+class ToolbenchStartWorker(QThread):
+    """工具台启动四步（手册 §10.2，设计 §4.5.5）——探活/端口/注入/拉起全在
+    toolbench_ops.start 里，本线程只负责不占 UI 并回传结果。
+
+    结果 dict：{ok, port, pid, msg, warn}（warn=依赖实例侧提示，不影响 ok）。
+    python_exe 为空 → start 内部走 resolve_python() 三级回落。
+    """
+
+    sig_done = Signal(dict)
+
+    def __init__(self, bench, open_browser: bool = True,
+                 python_exe: str = "", parent=None):
+        super().__init__(parent)
+        self.bench = dict(bench or {})
+        self.open_browser = bool(open_browser)
+        self.python_exe = str(python_exe or "")
+
+    def run(self):
+        from app import toolbench_ops as ops
+        try:
+            res = ops.start(self.bench, self.python_exe,
+                            open_browser=self.open_browser)
+        except Exception as e:          # noqa: BLE001 - 后台线程不能死
+            res = {"ok": False, "port": int(self.bench.get("port") or 0),
+                   "pid": 0, "msg": str(e)[:300], "warn": ""}
+        self.sig_done.emit(res)
+
+
+class ToolbenchGenerateWorker(QThread):
+    """工具台 AI 生成（设计 §4.5.4）：toolbench_gen.generate 一站式，
+    sig_log 流式打进度、sig_done 回传结果；异常兜底不炸线程。
+
+    结果 dict：{ok, msg, bench, warnings, raw_path, problems}。
+    """
+
+    sig_log = Signal(str)
+    sig_done = Signal(dict)
+
+    def __init__(self, settings, desc: str, inst=None, parent=None):
+        super().__init__(parent)
+        self.settings = dict(settings or {})
+        self.desc = str(desc or "")
+        self.inst = inst
+
+    def run(self):
+        from app import toolbench_gen as gen
+        try:
+            res = gen.generate(self.settings, self.desc, self.inst,
+                               log=self.sig_log.emit)
+        except Exception as e:          # noqa: BLE001 - 后台线程不能死
+            res = {"ok": False, "msg": str(e)[:300], "bench": {},
+                   "warnings": [], "raw_path": "", "problems": []}
+        self.sig_done.emit(res)
+

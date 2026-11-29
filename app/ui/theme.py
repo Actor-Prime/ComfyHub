@@ -715,6 +715,50 @@ QPushButton#DeleteBtn:hover { background: rgba(240, 97, 109, 0.12); }
     border-color: #6a512b;
 }
 #CompBar { background: transparent; }
+
+/* ===== 显卡监控栏（0.8.42 T02：顶层贴边小条，独立 Tool 窗）=====
+   颜色全部选自 _LIGHT_MAP 既有条目（#14181e/#414c5d/#e6edf7），
+   浅色主题由 _replace_colors 自动换色；rgba 第三色 alpha 原样保留 */
+#GpuMonitor {
+    background: rgba(20, 24, 30, 0.90);
+    border: 1px solid #414c5d;
+    border-radius: 12px;
+}
+#GpuMonitor QLabel#GpuMonitorLabel {
+    color: #e6edf7;
+    font-size: 11px;
+    background: transparent;
+    padding: 0px;
+}
+
+/* ===== 工具台页（0.8.42 T09）=====
+   状态词/点色是运行期 setStyleSheet（T() + theme.fg，浅色由 fg 换色），
+   这里只兜静态壳；颜色全部取自 _LIGHT_MAP 既有条目（浅色自动换色） */
+#TbStatus {
+    color: #7f8b9c;
+    background: transparent;
+    font-size: 12px;
+}
+#TbMeta {
+    color: #8a97a9;
+    background: transparent;
+    font-size: 12px;
+}
+#TbEmpty {
+    color: #8a97a9;
+    background: transparent;
+    font-size: 13px;
+    padding: 8px 2px;
+}
+#TbDot {
+    background: transparent;
+    font-size: 12px;
+}
+/* 生成对话框进度区：全局 QPlainTextEdit 已有底色，这里只加等宽字体 */
+#GenProgress {
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 12px;
+}
 """
 
 
@@ -1114,6 +1158,9 @@ _CARD_IDS = {
     "ActionBar", "ComposerCard", "PaneCard", "BannerBox", "TableCard",
     # 带背景+圆角的徽章类（QLabel）：同样交给样式表画背景，圆角才不会漏直角
     "ScopeBadge", "BadgeInstalled", "CheckState", "CatChip", "StatIcon",
+    # 0.8.42 显卡监控小条：顶层贴边栏，QSS 画半透明背景+圆角（gpu_monitor.py
+    # 已开 WA_StyledBackground，这里登记进卡片类让 polish_styled_bg 兜底也能覆盖）
+    "GpuMonitor",
 }
 
 

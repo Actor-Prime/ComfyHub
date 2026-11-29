@@ -214,7 +214,10 @@ def summarize(hit: dict, max_plugins: int = 3, max_mods: int = 3) -> str:
         head += "，缺 %s%s" % ("、".join(mods[:max_mods]),
                               "…" if len(mods) > max_mods else "")
     if broken:
-        # 这句必须出现：目录缺 __init__.py 时补依赖是死路，得让用户去重装
-        head += "　·　%s 目录不完整（缺 __init__.py），需重装插件" \
-                % "、".join(broken[:max_plugins])
+        # 这句必须出现：目录缺 __init__.py 时补依赖是死路，得让用户去重装。
+        # 追加句（分号后）是静态整句片段，已单独入 i18n_en EN_DICT（0.8.42）；
+        # 动态前半句按惯例不入表。
+        head += ("　·　%s 目录不完整（缺 __init__.py），需重装插件；"
+                 "若该目录是从 GitHub 克隆的模型仓库而非插件，请直接删除，重装无效"
+                 % "、".join(broken[:max_plugins]))
     return head

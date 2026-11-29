@@ -1853,6 +1853,95 @@ EN_DICT = {
     "请求头里的密钥会明文保存在配置文件中，建议用专用、可随时吊销的 Token。":
         "Keys in the request headers are stored in the config file in plain "
         "text — use a dedicated token you can revoke at any time.",
+    # ---------- 0.8.42 T02 显卡监控栏 ----------
+    # 「显存」已有（0.8.41 显卡卡副标题，同译 VRAM）；动态拼接的整句不入表，
+    # 只入静态片段（GPU 使用率 / 显存），渲染时逐词 T()（§9.1）
+    "显示显卡监控栏": "Show GPU monitor bar",
+    "显卡监控栏": "GPU monitor bar",
+    "退出监控": "Quit monitor",
+    "打开 ComfyHub": "Open ComfyHub",
+    "GPU 使用率": "GPU usage",
+    "未检测到 NVIDIA 显卡或查询失败": "No NVIDIA GPU detected or query failed",
+    # ---------- 0.8.42 T03 插件更新记录 + 回滚 ----------
+    "📋 更新记录": "📋 Update history",
+    "更新记录": "Update history",
+    "更新全部": "Update all",
+    "更新": "Update",
+    "切换版本": "Switch version",
+    "回滚": "Rollback",
+    "回滚失败": "Rollback failed",
+    "已是最新": "Already up to date",
+    "已更新": "Updated",
+    "已回滚": "Rolled back",
+    "已切换": "Switched",
+    "结果": "Result",
+    "插件 / 批次": "Plugin / batch",
+    "旧 → 新": "Old → New",
+    "暂无更新记录": "No update history yet",
+    "按实例记录最近 20 批更新/切换；回滚到旧提交后可再滚回去。":
+        "Keeps the last 20 update/switch batches per instance; you can roll "
+        "back to an old commit and roll forward again.",
+    "回滚后暂勿点更新（会把版本拉回最新）":
+        "After rolling back, don't click Update right away (it would pull "
+        "the branch back to the newest commit)",
+    "切换后暂勿点更新（会把版本拉回最新）":
+        "After switching versions, don't click Update right away (it would "
+        "pull the branch back to the newest commit)",
+    "若刚更新过，可到「📋 更新记录」回滚最近一次更新":
+        "If you just updated, you can roll back the last update from "
+        "「📋 Update history」",
+    "无可用历史 commit": "No historical commit available",
+    "当前已是该版本": "Already at this version",
+    "回滚到该插件本次更新前的提交": "Roll back to this plugin's pre-update commit",
+    "先选择实例": "Select an instance first",
+    "正在执行上一个操作，请稍候": "A previous operation is still running, please wait",
+    # ---------- 0.8.42 T05 H3 横幅文案（summarize 追加句，静态整句片段） ----------
+    "若该目录是从 GitHub 克隆的模型仓库而非插件，请直接删除，重装无效":
+        "If this directory is a model repo cloned from GitHub rather than "
+        "a plugin, delete it directly — reinstalling won't help",
+    # ---------- 0.8.42 T09 工具台页签（NAV/卡片/生成对话框静态片段） ----------
+    # 状态词在 _apply_statuses 渲染时过 T()（§9.1 动态展示文案）；行 3 的
+    # 「端口 N · 目录」是运行期拼接不入表，只翻「端口」片段。
+    "工具台": "Toolbench",
+    "导入工具台": "Import toolbench",
+    "生成工具台": "Generate toolbench",
+    "还没有工具台。点「导入工具台」导入现成的，"
+    "或点「生成工具台」让 AI 帮你做一个。":
+        "No toolbenches yet. Click \u201cImport toolbench\u201d to import a "
+        "ready-made one, or \u201cGenerate toolbench\u201d to have AI build "
+        "one for you.",
+    "打开网页": "Open in browser",
+    "查看日志": "View log",
+    "启动": "Start",
+    "运行中": "Running",
+    "已停止": "Stopped",
+    "无响应": "Unresponsive",
+    "未知": "Unknown",
+    "启动中": "Starting",
+    "从文件夹导入\u2026": "Import from folder\u2026",
+    "从 zip 文件导入\u2026": "Import from zip file\u2026",
+    "导入成功": "Imported successfully",
+    "删除工具台": "Delete toolbench",
+    "该工具台目录将移入回收站（运行中会先停止）：":
+        "The toolbench directory will be moved to the recycle bin "
+        "(running instances are stopped first):",
+    "已删除": "Deleted",
+    "暂无日志": "No log yet",
+    # ---------- 0.8.42 T09 AI 生成对话框 ----------
+    "描述": "Description",
+    "描述一句话你想做的工具\u2026":
+        "Describe in one sentence what tool you want\u2026",
+    "不依赖": "No dependency",
+    "进度": "Progress",
+    "进度日志将在这里滚动\u2026": "Progress log will scroll here\u2026",
+    "查看原始输出": "View raw output",
+    "开始生成": "Generate",
+    "开始生成\u2026": "Generating\u2026",
+    "请先填写一句话描述": "Please fill in a one-sentence description first",
+    "正在生成中，请先停止": "Generation in progress — stop it first",
+    "打开失败": "Failed to open",
+    # plugin_history_dialog 早就在用但词表漏收（顺手补，T() 兜底不会炸）
+    "提示": "Notice",
 }
 
 # 符号键词表：带 {占位符} 的多行模板（PRD 5.1.3 的 SSH 失败引导文案）。
