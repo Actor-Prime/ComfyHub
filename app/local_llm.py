@@ -681,12 +681,13 @@ def progress_of(dest: str) -> int:
 
 
 # ---------------------------------------------------------------- 下载
-def download_binary(backend: str = "", log=print) -> bool:
+def download_binary(backend: str = "", log=print, control=None) -> bool:
     """下载并解压 llama-server。已装且版本/后端一致则跳过。
 
     backend 留空 = 按本机显卡自动选（AMD/Intel → vulkan，其余 → cpu）。
     切换后端时必须**先清空 bin 目录**：两个包的 exe 同名，不清就会出现
     「新包只覆盖了一部分 dll」的混装状态，症状是启动时报找不到入口点。
+    control：暂停/取消信号（app/dl_control.py）；叫停时 zip 的 .part 保留可续传。
     """
     backend = (backend or detect_backend()).lower()
     pkg = BIN_VARIANTS.get(backend)
@@ -706,7 +707,7 @@ def download_binary(backend: str = "", log=print) -> bool:
     zp = bin_pkg_path(backend)
     from app.bootstrap import download_multi
     ok = download_multi(_endpoint_urls(pkg["urls"]), zp, log=log,
-                        expected_sha=pkg["sha256"])
+                        expected_sha=pkg["sha256"], control=control)
     if not ok:
         log("  组件下载失败")
         return False
@@ -745,26 +746,43 @@ def _safe_extract(zip_path: str, dest: str) -> None:
         z.extractall(dest_abs)
 
 
-def download_model(mid: str, log=print) -> bool:
+def download_model(mid: str, log=print, control=None) -> bool:
+    """下载模型权重（+ 视觉模型的 mmproj）
+
+    control：暂停/取消信号。返回 False 时调用方要看 control.reason：
+        pause  → .part 已按可续传的形式留着，下次调用本函数自动续传；
+        cancel → 同上，由 UI 删 .part（这里不删，避免和下载线程抢文件）。
+    """
     if not is_installed():
         log("  请先安装组件")
         return False
     m = get_model(mid)
     os.makedirs(models_dir(), exist_ok=True)
     from app.bootstrap import download_multi
+
+    def _stopped() -> bool:
+        try:
+            return bool(control is not None and control.stopped())
+        except Exception:
+            return False
+
     mm = m.get("mmproj") or {}
     # 先下 mmproj（视觉模型没它起不来），再下权重
     if mm.get("file") and not _file_complete(mmproj_file(mid), int(mm["size"])):
         if not download_multi(_endpoint_urls(mm["urls"]), mmproj_file(mid), log=log,
-                              expected_sha=mm.get("sha256") or None):
+                              expected_sha=mm.get("sha256") or None, control=control):
             log("  视觉投影文件下载失败")
+            return False
+        if _stopped():          # 刚好在这两个文件之间按下暂停：别再开第二个
             return False
     dest = model_file(m["id"])
     if not _file_complete(dest, int(m["size"])):
         ok = download_multi(_endpoint_urls(m["urls"]), dest, log=log,
-                            expected_sha=m.get("sha256") or None)
+                            expected_sha=m.get("sha256") or None, control=control)
         if not ok:
             return False
+    if _stopped():
+        return False            # 叫停后不做「尺寸不符就删文件」的收尾判断
     if not has_model(m["id"]):
         # 源返回了短文件（镜像被截断）：删掉，别让下次误判为已就绪
         for p in (dest, mmproj_file(m["id"])):

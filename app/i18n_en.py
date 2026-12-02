@@ -1367,6 +1367,32 @@ EN_DICT = {
         "Works offline and uses no API quota.",
     "安装组件": "Install component",
     "下载模型": "Download model",
+    # 2026-12-02：下载可暂停/取消（客户「开始下载之后不能停止」）
+    "暂停": "Pause",
+    "继续下载": "Resume download",
+    "继续安装": "Continue install",
+    "正在暂停…": "Pausing…",
+    "暂停下载：已下载的部分保留，之后可继续（断点续传）":
+        "Pause: keep what has been downloaded and resume later (resumable)",
+    "取消下载，并清理已下载的临时文件":
+        "Cancel the download and delete the partial file",
+    "下载中…可点「暂停」（断点保留）或「取消」（清掉临时文件）。":
+        "Downloading… you can pause (partial file kept) or cancel (partial file deleted).",
+    "组件上次没下完（已保存 %s），点「继续安装」接着下。":
+        "The component download didn't finish last time (%s saved). "
+        "Click “Continue install” to resume.",
+    "上次没下完，已保存 %s。点「继续下载」从断点接着下；不想要了就点「取消」清掉临时文件。":
+        "Last download didn't finish — %s saved. Click “Resume download” to continue "
+        "from the breakpoint, or “Cancel” to delete the partial file.",
+    "已暂停，断点已保存 %s。点「继续下载」接着下；软件关掉或闪退后重新打开也是从这里续传。":
+        "Paused — %s saved. Click “Resume download” to continue; after closing or a "
+        "crash, reopening the app resumes from here too.",
+    "已取消下载，临时文件已清理（%s）":
+        "Download cancelled, partial file removed (%s)",
+    "删除未完成的下载（%s）？已下载的部分会清空，下次从头下载。":
+        "Delete the unfinished download (%s)? What has been downloaded will be "
+        "removed and the next attempt starts from zero.",
+    "已清理未完成的下载（%s）": "Removed the unfinished download (%s)",
     "模型已就绪": "Model ready",
     "启动本地服务": "Start local service",
     "停止本地服务": "Stop local service",

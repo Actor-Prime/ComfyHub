@@ -11,23 +11,71 @@
 （图标/进度这类"先显示再刷新"的坑在 2026-11-08 踩过）。
 """
 import os
+import math
 import threading
 import time
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QComboBox, QGroupBox, QHBoxLayout, QLabel, QProgressBar, QPushButton,
-    QVBoxLayout, QWidget,
+    QComboBox, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
+    QPushButton, QVBoxLayout, QWidget,
 )
 
 from app import local_llm
 from app import local_llm_catalog
+from app.dl_control import DownloadControl
 from app.i18n import T
 from app.ui import theme
 
 
 def _mb(n: int) -> str:
+    # 1MB 以下给 KB：暂停提示里显示「已保存 0.0 MB」会让人以为断点是空的
+    if n < 1048576:
+        return "%.0f KB" % (n / 1024.0)
     return "%.1f MB" % (n / 1048576.0) if n < 1073741824 else "%.2f GB" % (n / 1073741824.0)
+
+
+def _refresh_icon(color: str, size: int = 16) -> QIcon:
+    """画一枚环形箭头当「刷新清单」图标（2026-12-02 客户截图：按钮是个空方块）
+
+    根因有两层，必须一起修：
+      1) 全局 QSS 的 `QPushButton { padding: 7px 15px }` 会把 30px 宽的按钮
+         内容区挤成 0 —— 和 theme.py 里 2026-11-07 那次「刷新键显示不全」
+         是同一个坑，所以按钮要挂 objectName("IconBtn") 清零 padding；
+      2) 原本文案是字符「⟳」(U+27F3)，这个码位很挑字体，缺字时就是一格
+         空白（客户端截图红框里正是空白）。改用 QPainter 画圆弧 + 箭头，
+         任何字体环境都画得出来。
+    """
+    dpr = 2
+    pm = QPixmap(int(size * dpr), int(size * dpr))
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.scale(dpr, dpr)
+    pen = QPen(QColor(color))
+    pen.setWidthF(1.8)
+    pen.setCapStyle(Qt.RoundCap)
+    p.setPen(pen)
+    r = QRectF(2.4, 2.4, size - 4.8, size - 4.8)
+    p.drawArc(r, 320 * 16, -262 * 16)      # 顺时针扫一圈，缺口留给箭头
+    # 箭头落在弧的终点（58°），指向顺时针前进方向；尺寸按 16px 图标调过，
+    # 太小会糊成一个点（实测 3px 的三角在 150% 缩放下就是像素噪点）
+    th = math.radians(58)
+    cx, cy, rad = r.center().x(), r.center().y(), r.width() / 2.0
+    tipx, tipy = cx + rad * math.cos(th), cy - rad * math.sin(th)
+    tx, ty = math.sin(th), math.cos(th)                 # 切线方向
+    nx, ny = math.cos(th), -math.sin(th)                # 法线
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    p.drawPolygon(QPolygonF([
+        QPointF(tipx + tx * 5.2, tipy + ty * 5.2),
+        QPointF(tipx + nx * 3.9, tipy + ny * 3.9),
+        QPointF(tipx - nx * 3.9, tipy - ny * 3.9),
+    ]))
+    p.end()
+    pm.setDevicePixelRatio(dpr)
+    return QIcon(pm)
 
 
 def pending_model_switch(want: str, loaded: str, running: bool,
@@ -96,23 +144,39 @@ def _backend_hint(vision=None) -> str:
 
 
 class _FetchWorker(QThread):
-    """下载二进制或模型（下载器本身是阻塞的，必须离开 UI 线程）"""
+    """下载二进制或模型（下载器本身是阻塞的，必须离开 UI 线程）
+
+    2026-12-02：多了 control —— 「暂停」「取消」把它 stop() 掉，下载器逐块
+    检查后自己关句柄退出（协作式）。不 terminate()：强杀会留下半块写入的
+    .part，续传时 sha 校验必失败、又得从 0 重来。
+    """
 
     sig_done = Signal(bool, str)
 
-    def __init__(self, kind: str, mid: str = "", parent=None):
+    def __init__(self, kind: str, mid: str = "", control=None, parent=None):
         super().__init__(parent)
         self._kind = kind
         self._mid = mid
+        self._control = control
+
+    def _halted(self) -> bool:
+        try:
+            return bool(self._control is not None and self._control.stopped())
+        except Exception:
+            return False
 
     def run(self):
         try:
             if self._kind == "bin":
-                ok = local_llm.download_binary(log=lambda *_: None)
-                self.sig_done.emit(ok, "" if ok else "组件下载失败，检查网络后重试")
+                ok = local_llm.download_binary(log=lambda *_: None,
+                                               control=self._control)
+                self.sig_done.emit(ok, "" if (ok or self._halted())
+                                   else "组件下载失败，检查网络后重试")
             else:
-                ok = local_llm.download_model(self._mid, log=lambda *_: None)
-                self.sig_done.emit(ok, "" if ok else "模型下载失败，检查网络后重试")
+                ok = local_llm.download_model(self._mid, log=lambda *_: None,
+                                              control=self._control)
+                self.sig_done.emit(ok, "" if (ok or self._halted())
+                                   else "模型下载失败，检查网络后重试")
         except Exception as e:                     # 线程里异常必须自己咽掉
             self.sig_done.emit(False, str(e))
 
@@ -170,6 +234,7 @@ class LocalLlmCard(QGroupBox):
         self._worker = None
         self._kind = ""
         self._mid_dl = ""
+        self._ctl = None                  # 本次下载的暂停/取消信号（app/dl_control）
         self._probe = None                # 后台读 /props 的线程
         self._probe_tried = 0             # 连续失败上限，防死循环探测
         self._dead = False                # shutdown 后置真：拦定时器/线程回投
@@ -247,14 +312,31 @@ class LocalLlmCard(QGroupBox):
         row2.addWidget(self.cb_model, 1)
         # 手动刷新清单（2026-12-02 客户反馈「模型没更新到」）：自动拉取有 12h
         # 缓存，用户推了新配置或想让新模型立刻出现时不能干等，给个显式入口。
-        self.b_reload = QPushButton("⟳")
-        self.b_reload.setFixedWidth(30)
+        # 图标是画出来的，见 _refresh_icon 的注释（字符「⟳」在客户机上显示成空白）。
+        self.b_reload = QPushButton()
+        self.b_reload.setObjectName("IconBtn")      # 清零 padding，否则图标被裁
+        self.b_reload.setFixedSize(30, 28)
+        self.b_reload.setIconSize(QSize(16, 16))
+        self.b_reload.setIcon(_refresh_icon(theme.fg("#dbe3ee")))
         self.b_reload.setToolTip(T("立即从 git 重新拉取模型清单"))
+        self.b_reload.setAccessibleName(T("刷新清单"))
         self.b_reload.clicked.connect(self._on_reload_catalog)
         row2.addWidget(self.b_reload)
         self.b_model = QPushButton(T("下载模型"))
         self.b_model.clicked.connect(self._on_download_model)
         row2.addWidget(self.b_model)
+        # 暂停 / 取消（2026-12-02 客户：「开始下载之后不能停止」）
+        # 只在下载中或存在残留时出现，平时不占版面。
+        self.b_pause = QPushButton(T("暂停"))
+        self.b_pause.setToolTip(T("暂停下载：已下载的部分保留，之后可继续（断点续传）"))
+        self.b_pause.clicked.connect(self._on_pause)
+        row2.addWidget(self.b_pause)
+        self.b_cancel = QPushButton(T("取消"))
+        self.b_cancel.setToolTip(T("取消下载，并清理已下载的临时文件"))
+        self.b_cancel.clicked.connect(self._on_cancel)
+        row2.addWidget(self.b_cancel)
+        self.b_pause.hide()
+        self.b_cancel.hide()
         v.addLayout(row2)
 
         # ---- 第三行：启停 + 移除 ----
@@ -473,6 +555,10 @@ class LocalLlmCard(QGroupBox):
         pending = pending_model_switch(sel_mid, loaded_mid, running, sel_ok)
         self._pending = pending
         busy = self._worker is not None
+        # 有断点（.part）且还没下完 = 「继续下载」状态。软件闪退/关机留下的
+        # .part 也走这里，所以重启后用户看到的是「继续下载」而不是从零开始。
+        can_resume = bool(installed and sel_mid and not sel_ok
+                          and self._partial_of(sel_mid) > 0)
         self._render_loaded(running)
 
         # 只剩一个模型时（2026-11-16 起清单里只有 VL-2B）别让下拉可点：
@@ -481,10 +567,22 @@ class LocalLlmCard(QGroupBox):
                                  and self.cb_model.count() > 1)
         self.b_install.setVisible(not installed)
         self.b_install.setEnabled(not busy)
+        bin_part = self._partial_of("") if not installed else 0
+        self.b_install.setText(T("继续安装") if bin_part > 0 else T("安装组件"))
         # 下载按钮按「下拉选中的」算：运行中也能为下一次切换提前下载
         self.b_model.setVisible(installed)
         self.b_model.setEnabled(installed and not sel_ok and not busy)
-        self.b_model.setText(T("模型已就绪") if sel_ok else T("下载模型"))
+        self.b_model.setText(
+            T("模型已就绪") if sel_ok else
+            (T("下载中…") if (busy and self._kind == "model") else
+             (T("继续下载") if can_resume else T("下载模型"))))
+        # 暂停/取消：下载中或存在残留时才出现（平时不占版面）
+        halted = bool(self._ctl is not None and self._ctl.stopped())
+        self.b_pause.setVisible(busy)
+        self.b_pause.setEnabled(busy and not halted)
+        self.b_pause.setText(T("暂停"))
+        self.b_cancel.setVisible(busy or can_resume or bin_part > 0)
+        self.b_cancel.setEnabled((not busy) or not halted)
         self.b_server.setVisible(installed)
         self.b_server.setEnabled((sel_ok and not busy) or running)
         # 运行中切了模型 → 一键「应用并重启」，用户不用自己按「停止」再「启动」
@@ -507,7 +605,15 @@ class LocalLlmCard(QGroupBox):
             self.lb_detail.setText("%s + %.1f~%.1f GB"
                                    % (_mb(local_llm.active_bin()["size"]),
                                       _lo / 1073741824.0, _hi / 1073741824.0))
-            self.lb_hint.setText(_backend_hint())
+            if busy:
+                self.lb_hint.setText(
+                    T("下载中…可点「暂停」（断点保留）或「取消」（清掉临时文件）。"))
+            elif bin_part > 0:
+                self.lb_hint.setText(
+                    T("组件上次没下完（已保存 %s），点「继续安装」接着下。")
+                    % _mb(bin_part))
+            else:
+                self.lb_hint.setText(_backend_hint())
         elif running:
             # 运行中优先展示运行态：否则「切到未下载的模型」会被下面的
             # 「组件已就绪」分支盖掉，用户看不到服务其实还在跑。
@@ -547,7 +653,20 @@ class LocalLlmCard(QGroupBox):
         elif not sel_ok:
             self.lb_state.setText(T("组件已就绪"))
             self.lb_detail.setText("%s" % _mb(local_llm.model_total(sel_mid)))
-            self.lb_hint.setText(T("请选择并下载一个模型，模型从 hf-mirror 下载，支持断点续传。"))
+            got = self._partial_of(sel_mid)
+            if busy:
+                self.lb_hint.setText(
+                    T("下载中…可点「暂停」（断点保留）或「取消」（清掉临时文件）。"))
+            elif got > 0:
+                # 用户手动暂停、软件闪退、关机断电都落在这里：.part 还在，
+                # 点「继续下载」按 Range 续传（已在下载器里做了 2026-11-09 的
+                # 「绝不烧断点」保护，这里只负责把话说清楚）
+                self.lb_hint.setText(
+                    T("上次没下完，已保存 %s。点「继续下载」从断点接着下；"
+                      "不想要了就点「取消」清掉临时文件。") % _mb(got))
+            else:
+                self.lb_hint.setText(
+                    T("请选择并下载一个模型，模型从 hf-mirror 下载，支持断点续传。"))
         else:
             self.lb_state.setText(T("配置完成 · 未启动"))
             self.lb_detail.setText("127.0.0.1:%d" % local_llm.DEFAULT_PORT)
@@ -555,17 +674,66 @@ class LocalLlmCard(QGroupBox):
             self.lb_hint.setText(_backend_hint(vision))
 
     # ------------------------------------------------------------ 操作
+    def _partial_of(self, mid: str) -> int:
+        """已落盘但未完成的字节（mid 为空 = 组件包）
+
+        进度条的 progress_of 会把「已就绪的正式文件」也算进去，所以在判断
+        「有没有断点可续」时必须先排除已完成的——否则 100% 的模型也会挂出
+        「继续下载」按钮。
+        """
+        try:
+            if mid:
+                if local_llm.has_model(mid):
+                    return 0
+                return int(local_llm.model_progress(mid))
+            if local_llm.is_installed():
+                return 0
+            return int(local_llm.progress_of(local_llm.bin_pkg_path()))
+        except Exception:
+            return 0
+
+    def _purge_partials(self, kind: str, mid: str) -> int:
+        """删掉某次下载的临时文件（取消语义），返回释放字节
+
+        只删 .part，绝不碰正式文件：取消的语义是「不要这次下载」，不是
+        「把已下好的模型删了」。
+        """
+        paths = []
+        if kind == "model" and mid:
+            try:
+                paths.append(local_llm.partial_path(local_llm.model_file(mid)))
+                mm = local_llm.mmproj_file(mid)
+                if mm:
+                    paths.append(local_llm.partial_path(mm))
+            except Exception:
+                paths = []
+        elif kind == "bin":
+            try:
+                paths = [local_llm.partial_path(local_llm.bin_pkg_path())]
+            except Exception:
+                paths = []
+        freed = 0
+        for p in paths:
+            try:
+                if p and os.path.isfile(p):
+                    freed += os.path.getsize(p)
+                    os.remove(p)
+            except OSError:
+                pass
+        return freed
+
     def _start_fetch(self, kind: str, mid: str = ""):
         if self._worker is not None:
             return
         self._kind = kind
         self._mid_dl = mid
+        self._ctl = DownloadControl()      # 每次下载一个新信号，别串台
         self._dl_t0 = time.time()          # 用于「还没收到首包」的提示判定
         self.bar.setRange(0, 1000)
         self.bar.setValue(0)
         self.bar.show()
         self.bar.setFormat(T("下载中 %p%"))
-        self._worker = _FetchWorker(kind, mid, self)
+        self._worker = _FetchWorker(kind, mid, self._ctl, self)
         self._worker.sig_done.connect(self._on_fetch_done)
         self._worker.start()
         self._timer.start()
@@ -577,13 +745,66 @@ class LocalLlmCard(QGroupBox):
     def _on_download_model(self):
         self._start_fetch("model", self.cb_model.currentData())
 
+    def _on_pause(self):
+        """暂停：只发信号，不动文件。断点由下载器整理成可续传的连续前缀"""
+        if self._worker is None or self._ctl is None:
+            return
+        self._ctl.stop("pause")
+        self.b_pause.setEnabled(False)
+        self.b_cancel.setEnabled(False)
+        self.lb_hint.setText(T("正在暂停…"))
+
+    def _on_cancel(self):
+        """取消：下载中=叫停并清残留；空闲中=直接清上次的残留"""
+        if self._worker is not None and self._ctl is not None:
+            self._ctl.stop("cancel")
+            self.b_pause.setEnabled(False)
+            self.b_cancel.setEnabled(False)
+            self.lb_hint.setText(T("正在取消…"))
+            return
+        # 空闲态：先问再删——可能是好几个 GB，删了就得从头下
+        mid = self.cb_model.currentData() or ""
+        got = self._partial_of(mid)
+        if got <= 0:
+            self.refresh()
+            return
+        r = QMessageBox.question(
+            self, "ComfyHub",
+            T("删除未完成的下载（%s）？已下载的部分会清空，下次从头下载。") % _mb(got),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if r != QMessageBox.Yes:
+            return
+        freed = self._purge_partials("model" if mid else "bin", mid)
+        self.refresh()
+        self.lb_hint.setText(T("已清理未完成的下载（%s）") % _mb(freed))
+
     def _on_fetch_done(self, ok: bool, msg: str):
         self._timer.stop()
         self.bar.hide()
-        self._worker.wait(1000) if self._worker else None
-        self._worker = None
+        ctl = self._ctl
+        kind, mid = self._kind, self._mid_dl
+        self._ctl = None
+        if self._worker is not None:
+            self._worker.wait(1000)
+            self._worker = None
         self._kind = ""
         self._mid_dl = ""
+        # 叫停和失败必须分开：叫停时 msg 是空的（见 _FetchWorker），
+        # 如果照旧弹「⚠ 下载失败」用户会以为出错了
+        stopped = bool(ctl is not None and ctl.stopped())
+        reason = getattr(ctl, "reason", "") if stopped else ""
+        if not ok and reason == "cancel":
+            freed = self._purge_partials(kind, mid)
+            self.refresh()
+            self.lb_hint.setText(T("已取消下载，临时文件已清理（%s）") % _mb(freed))
+            return
+        if not ok and reason == "pause":
+            self.refresh()
+            got = self._partial_of(mid if kind == "model" else "")
+            self.lb_hint.setText(
+                T("已暂停，断点已保存 %s。点「继续下载」接着下；"
+                  "软件关掉或闪退后重新打开也是从这里续传。") % _mb(got))
+            return
         self.refresh()
         if not ok:
             self.lb_hint.setText("⚠ " + (msg or T("下载失败")))
@@ -691,7 +912,15 @@ class LocalLlmCard(QGroupBox):
         if cat_timer is not None:
             cat_timer.stop()
         if self._worker is not None:
-            self._worker.wait(2000)
+            # 退出前先叫停（pause 语义）：下载器会把 .part 整理成可续传的前缀
+            # 再退出，用户下次打开就是「继续下载」。直接 wait 会让 GB 级下载
+            # 卡在 socket 超时上，关窗要等十几秒。
+            if self._ctl is not None:
+                try:
+                    self._ctl.stop("pause")
+                except Exception:
+                    pass
+            self._worker.wait(3000)
             self._worker = None
         if self._probe is not None:
             self._probe.wait(3000)

@@ -660,8 +660,12 @@ _SEG_RETRY = 3          # 单个分段的尝试次数（段内重试，不丢已
 
 
 def _download_threaded(url: str, dest: str, size: int, log=print,
-                       threads: int = 8, timeout: int = 30) -> bool:
-    """分段并发下载（同一 .part 文件按偏移写入）。失败返回 False 交给上层换源。"""
+                       threads: int = 8, timeout: int = 30, control=None) -> bool:
+    """分段并发下载（同一 .part 文件按偏移写入）。失败返回 False 交给上层换源。
+
+    2026-12-02 起支持 control：叫停时把 .part 截成可续传的连续前缀，然后抛
+    DownloadStopped（上层据此退到「返回 False 保留进度」，不再换源）。
+    """
     import threading
     import time as _t
     tmp = dest + ".part"
@@ -675,6 +679,8 @@ def _download_threaded(url: str, dest: str, size: int, log=print,
     seg = size // threads + 1
     errors: list = []
     done = [0]
+    # 每段写到哪了（叫停时靠它算「从头连贯到哪」，见 _keep_contiguous）
+    prog = {i: i * seg for i in range(threads)}
     lock = threading.Lock()
     name = os.path.basename(dest)
     total_mb = size / 1048576
@@ -695,6 +701,8 @@ def _download_threaded(url: str, dest: str, size: int, log=print,
         pos = start
         last_err = ""
         for attempt in range(_SEG_RETRY):
+            if _halted(control):
+                return
             try:
                 req = _http_get(url)
                 req.add_header("Range", f"bytes={pos}-{end}")
@@ -711,6 +719,10 @@ def _download_threaded(url: str, dest: str, size: int, log=print,
                         pos += len(chunk)
                         with lock:
                             done[0] += len(chunk)
+                            prog[i] = pos
+                        if _halted(control):     # 叫停：本段立刻收手，已写字节保留
+                            r.close()
+                            return
                 r.close()
                 if pos > end:            # 本段下满
                     return
@@ -732,6 +744,8 @@ def _download_threaded(url: str, dest: str, size: int, log=print,
     while any(t.is_alive() for t in ts):
         _t.sleep(0.5)
         _now = _t.time()
+        if _halted(control):
+            break
         if _now > _deadline:
             log(f"  分段下载总超时（{done[0] / 1048576:.1f}/{total_mb:.1f}MB），放弃该源")
             return False
@@ -756,6 +770,20 @@ def _download_threaded(url: str, dest: str, size: int, log=print,
         except OSError:
             pass
 
+    if _halted(control):
+        # 线程都已 join：此刻没人再写，可以安全截断成「连续前缀」。
+        # join(2s) 不够的情况下再等 5 秒——**绝不能边写边截断**，那会把文件
+        # 撕裂成「前缀有效、总长虚高」，下次续传从假 offset 接着写就永久损坏。
+        _hold = _t.time()
+        while any(t.is_alive() for t in ts) and _t.time() - _hold < 5.0:
+            _t.sleep(0.2)
+        if any(t.is_alive() for t in ts):
+            log("  仍有分段未退出，放弃本次断点（避免截断撕裂文件）")
+            _drop_partial()
+            raise DownloadStopped()
+        _keep_contiguous(tmp, prog, seg, size, log=log)
+        raise DownloadStopped()
+
     if errors:
         log(f"  分段下载失败: {', '.join(errors[:3])}")
         _drop_partial()      # 稀疏文件含空洞，不能作为续传基础
@@ -775,9 +803,61 @@ STALL_WINDOW_S = 45.0
 STALL_MIN_BYTES = 2 * 1048576     # ≈45KB/s，低于此视为卡死/被限速到不可用
 
 
+class DownloadStopped(Exception):
+    """用户叫停（暂停/取消），2026-12-02
+
+    单独一个类型只为把「用户叫停」和「源失败」分开：源失败要继续换源，
+    用户叫停必须立刻收摊，而且**绝不能**碰 `.part`（那是续传的命）。
+    上层看到它只当 False 返回，具体文案由 UI 按 control.reason 决定。
+    """
+
+
+def _halted(control) -> bool:
+    """control 可为 None（老调用点不传），也可为任何有 stopped() 的对象"""
+    if control is None:
+        return False
+    try:
+        return bool(control.stopped())
+    except Exception:
+        return False
+
+
+def _keep_contiguous(tmp: str, prog: dict, seg: int, size: int, log=print) -> None:
+    """分段下载被叫停：把 .part 截到「从头连贯的字节数」，别留空洞
+
+    预分配过的 .part 长度恒等于文件总长，里面到处是 8 个线程各写一段留下的
+    空洞。原样留着，下次续传按体积算 offset 就会从「假进度」处接着写，
+    结果是一个永远 sha 校验失败的文件。所以只保留段 0、段 1……按序拼到
+    第一个没写满的段为止，后面全截掉——截断后的前缀是真正可续传的。
+    """
+    keep = 0
+    try:
+        total_seg = (int(size) + int(seg) - 1) // int(seg)
+        for i in range(total_seg):
+            start = i * seg
+            end = min(start + seg, size)
+            got = int(prog.get(i, start) or start)
+            if got >= end:
+                keep = end
+                continue
+            keep = max(start, min(got, end))
+            break
+        if keep <= 0:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        else:
+            with open(tmp, "r+b") as f:
+                f.truncate(keep)
+        log(f"  分段下载已停止，保留断点 {keep / 1048576:.1f}MB")
+    except OSError as e:
+        log(f"  断点整理失败（下次将从头下载）: {e}")
+
+
 def download_multi(url_or_tpl: str | list, dest: str, log=print,
                    max_retry: int = 8, proxy: str = "", expected_sha: str | None = None,
-                   timeout: int = 20) -> bool:
+                   timeout: int = 20, control=None) -> bool:
     """多源下载 + 断点续传。
 
     设计要点（踩过的坑）：
@@ -791,6 +871,9 @@ def download_multi(url_or_tpl: str | list, dest: str, log=print,
     · 所有源都失败且**全都明确拒绝续传** → 清空 .part 从头下（只做一次）；
       瞬时故障（网络抖动/代理不可用）一律保留 .part 直接失败——重试原地续传，
       绝不烧掉 GB 级进度（2026-11-09：1263MB 断点被烧事故）
+    · control（可选）：暂停/取消信号，见 app/dl_control.py。叫停时（内部先抛
+      DownloadStopped）把 .part 整理成可续传的前缀，然后返回 False；
+      既不换源也不清进度——「叫停」和「失败」是两件事。
     """
     if isinstance(url_or_tpl, str):
         urls = [url_or_tpl]
@@ -816,6 +899,9 @@ def download_multi(url_or_tpl: str | list, dest: str, log=print,
     restart_done = False      # 是否已经清空重下过
 
     for attempt in range(1, max_retry + 1):
+        if _halted(control):        # 用户点了暂停/取消：别再换源重试了
+            log("  已按请求停止下载（断点已保留）")
+            return False
         pos = os.path.getsize(tmp) if os.path.exists(tmp) else 0
         if expected_sha and pos > 0 and _sha256_of(tmp) == expected_sha:
             os.replace(tmp, dest)
@@ -847,7 +933,8 @@ def download_multi(url_or_tpl: str | list, dest: str, log=print,
                         log(f"  该源支持分段，尝试 8 线程并发（共 {_size / 1048576:.1f}MB，"
                             f"被限速会自动回退单连接）")
                         if _download_threaded(url, dest, _size, log=log,
-                                              threads=8, timeout=timeout):
+                                              threads=8, timeout=timeout,
+                                              control=control):
                             if expected_sha and _sha256_of(dest) != expected_sha:
                                 log("  sha256 校验失败，删除重试")
                                 os.remove(dest)
@@ -881,6 +968,10 @@ def download_multi(url_or_tpl: str | list, dest: str, log=print,
                         chunk = r.read(1 << 20)
                         if not chunk:
                             break
+                        # 用户点了暂停/取消：单连接是顺序写，已落盘的字节天然连续，
+                        # 直接抛出去让 .part 原样保留（续传靠它）
+                        if _halted(control):
+                            raise DownloadStopped()
                         # ★ 首个数据块校验：必须是 ZIP(PK\x03\x04) 或 GZIP(\x1f\x8b) 或 TAR
                         #   否则说明拿到的是 HTML/错误页（镜像反爬、登录墙等），立刻换源
                         #   ★ 仅从头下载(pos==0)时做——206 续传首块是文件中段数据，
@@ -917,6 +1008,10 @@ def download_multi(url_or_tpl: str | list, dest: str, log=print,
                 os.replace(tmp, dest)
                 log(f"下载完成: {name} ({got / 1048576:.1f} MB)")
                 return True
+            except DownloadStopped:
+                # 用户叫停：不换源、不重试、不动 .part。文案由 UI 按 reason 给
+                log("  已按请求停止下载（断点已保留，可续传）")
+                return False
             except Exception as e:
                 last_err = e
                 failed_count[url] = failed_count.get(url, 0) + 1

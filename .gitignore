@@ -114,3 +114,6 @@ tools/.PKGINFO
 
 # 导出日志包（0.8.46）
 !tests/test_diag_export.py
+
+# 下载暂停/取消 + 刷新按钮图标（0.8.46）
+!tests/test_llm_download_ctl.py
