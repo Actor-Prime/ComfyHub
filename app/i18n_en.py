@@ -1942,6 +1942,39 @@ EN_DICT = {
     "打开失败": "Failed to open",
     # plugin_history_dialog 早就在用但词表漏收（顺手补，T() 兜底不会炸）
     "提示": "Notice",
+    # ---------- 0.8.43 MCP 远程接入 + 模型清单刷新 ----------
+    "方式一：ComfyHub 自带 MCP 服务（推荐，零依赖）——\n"
+    "把下面片段加进 AI 客户端的 mcp.json。当前实例：":
+        "Option 1: ComfyHub's built-in MCP server (recommended, zero dependencies) —\n"
+        "add the snippet below to your AI client's mcp.json. Current instance:",
+    "方式二：comfyui-mcp（需 node ≥18，npx 首次运行自动下载）——\n"
+    "已按远程地址生成，直接加入 mcp.json：":
+        "Option 2: comfyui-mcp (requires Node ≥18; npx downloads it on first run) —\n"
+        "already generated for the remote address; add it to mcp.json directly:",
+    "远程模式注意：\n"
+    "① 不要填 COMFYUI_CODE_PATH——远程没有本地代码目录，填了它会去扫本机空路径；\n"
+    "② 生成、队列、工作流、Manager 装节点可用；装 ComfyUI 本体 / comfy-cli / "
+    "读日志 / 删模型文件 会明确报错；\n"
+    "③ 若走 SSH 隧道（127.0.0.1 转发），在 env 里加 "
+    "\"COMFYUI_MCP_FORCE_REMOTE\": \"1\"，否则它当成本机安装。":
+        "Remote mode notes:\n"
+        "① Do NOT set COMFYUI_CODE_PATH — there is no local checkout for a remote "
+        "instance; it would scan empty local paths;\n"
+        "② Generation, queue, workflows and Manager node installs work; installing "
+        "ComfyUI itself / comfy-cli / reading logs / deleting models report errors;\n"
+        "③ Behind an SSH tunnel (127.0.0.1 forward), set "
+        "\"COMFYUI_MCP_FORCE_REMOTE\": \"1\" in env, or it treats the host as local.",
+    "立即从 git 重新拉取模型清单": "Re-fetch the model list from git now",
+    "正在从 git 拉取模型清单…": "Fetching the model list from git…",
+    "⚠ 清单拉取失败（网络或镜像不可用），当前仍是 %d 个模型的本地清单":
+        "⚠ Could not fetch the list (network or mirror unavailable); still using the "
+        "local list of %d models",
+    "✅ 清单已更新，共 %d 个模型": "✅ List updated — %d models",
+    "清单已是最新，共 %d 个模型": "List is up to date — %d models",
+    "Qwen3.5-4B-Uncensored（HauhauCS · 看图 + 工具）":
+        "Qwen3.5-4B-Uncensored (HauhauCS · vision + tools)",
+    "Qwen3.6-35B-A3B Q6（HauhauCS 无审查 · 看图 大杯）":
+        "Qwen3.6-35B-A3B Q6 (HauhauCS uncensored · vision, large)",
 }
 
 # 符号键词表：带 {占位符} 的多行模板（PRD 5.1.3 的 SSH 失败引导文案）。

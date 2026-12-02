@@ -148,7 +148,7 @@ MODELS = [
     {
         # 2026-11-17 用户需求：8G 显存跟 H3 共存，要识图 + 工具调用 + uncensored
         "id": "qwen3.5-4b-uncensored",
-        "name": "Qwen3.5-4B-Uncensored（看图 + 工具 + 无审查）",
+        "name": "Qwen3.5-4B-Uncensored（HauhauCS · 看图 + 工具）",
         "file": "Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf",
         # 2026-11-17 实测修正：原声明 2791833764 是错的（比真实值大 84MB），
         # _file_complete 按 >=size*0.98 判定，导致完整文件永远被当成
@@ -176,7 +176,10 @@ MODELS = [
         # 速度 36.4 tok/s（比 Q8 快 19%）、读图 PASS、代码 10/10、电路 5/5；
         # Q8 已被报告判定「0 项可观测收益」删档，Q6 定稿为大杯档。
         "id": "qwen3.6-35b-q6",
-        "name": "Qwen3.6-35B-Uncensored Q6（看图 + 无审查 · 大杯）",
+        # 显示名带仓库关键词（2026-12-02 客户反馈）：客户按 HF 仓库名
+        # "HauhauCS/Qwen3.6-35B-A3B-…" 找，旧名只有 "Qwen3.6-35B-Uncensored Q6"
+        # → 下拉里肉眼对不上，误以为没这个模型。名字里保留 A3B/HauhauCS。
+        "name": "Qwen3.6-35B-A3B Q6（HauhauCS 无审查 · 看图 大杯）",
         "file": "Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf",
         # hf-mirror X-Linked-Size 实测（2026-12-02），~30.65 GB
         "size": 30649317504,

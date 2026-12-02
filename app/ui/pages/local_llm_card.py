@@ -174,6 +174,8 @@ class LocalLlmCard(QGroupBox):
         self._probe_tried = 0             # 连续失败上限，防死循环探测
         self._dead = False                # shutdown 后置真：拦定时器/线程回投
         self._cat_thread = None           # 清单拉取 daemon 线程
+        self._cat_manual = False          # 本次拉取是用户点「刷新清单」触发的
+        self._cat_meta = {}               # 上次 load() 的 meta（source/count）
         self._pending = False             # 运行中改了模型选择、尚未重启生效
         self._dl_t0 = 0.0                 # 本次下载的起算时间（0 字节时给提示用）
         self._timer = QTimer(self)
@@ -243,6 +245,13 @@ class LocalLlmCard(QGroupBox):
         self._fill_models(saved)
         self.cb_model.currentIndexChanged.connect(lambda *_: self.refresh())
         row2.addWidget(self.cb_model, 1)
+        # 手动刷新清单（2026-12-02 客户反馈「模型没更新到」）：自动拉取有 12h
+        # 缓存，用户推了新配置或想让新模型立刻出现时不能干等，给个显式入口。
+        self.b_reload = QPushButton("⟳")
+        self.b_reload.setFixedWidth(30)
+        self.b_reload.setToolTip(T("立即从 git 重新拉取模型清单"))
+        self.b_reload.clicked.connect(self._on_reload_catalog)
+        row2.addWidget(self.b_reload)
         self.b_model = QPushButton(T("下载模型"))
         self.b_model.clicked.connect(self._on_download_model)
         row2.addWidget(self.b_model)
@@ -317,23 +326,30 @@ class LocalLlmCard(QGroupBox):
                 idx if 0 <= idx < self.cb_model.count() else 0)
         self.cb_model.blockSignals(False)
 
-    def _start_catalog_fetch(self):
+    def _start_catalog_fetch(self, force: bool = False):
         """daemon 线程拉 git 清单（多源轮换最坏 4 源×12s，绝不能占 UI 线程）。
 
+        force=True 跳过「12h 缓存还新鲜」的短路直接回源——给「我刚推了清单，
+        想让客户立刻看到」留口子（2026-12-02 客户反馈「模型没更新到」）。
         load() 永不抛错永不返回空；apply() 内容没变返回 False——两种情况
         都不需要动 UI。线程里只碰 local_llm / catalog 这些纯 Python 对象，
         回 UI 线程靠 sig_catalog 队列投递。
         """
         if self._dead or self._cat_thread is not None:
             return
+        self._cat_manual = bool(force)
 
         def _go():
             changed = False
+            meta = {}
             try:
-                models, _meta = local_llm_catalog.load(log=lambda *_: None)
+                models, meta = local_llm_catalog.load(
+                    force=force, log=lambda *_: None)
                 changed = local_llm_catalog.apply(models)
             except Exception:
                 changed = False
+                meta = {}
+            self._cat_meta = meta or {}
             if not self._dead:
                 try:
                     self.sig_catalog.emit(bool(changed))
@@ -344,16 +360,57 @@ class LocalLlmCard(QGroupBox):
             target=_go, daemon=True, name="llm-catalog")
         self._cat_thread.start()
 
-    def _on_catalog_done(self, changed: bool):
-        self._cat_thread = None
-        if self._dead or not changed:
+    def _on_reload_catalog(self):
+        """「刷新清单」：点一下就回源，不等 12h 缓存（按钮期间禁用防连点）"""
+        if self._cat_thread is not None:
             return
         try:
-            keep = self.cb_model.currentData() or ""
-            self._fill_models(keep)     # 保留用户当前选中，没了按规则回退
+            self.b_reload.setEnabled(False)
+            self.lb_hint.setText(T("正在从 git 拉取模型清单…"))
+        except RuntimeError:
+            return
+        self._start_catalog_fetch(force=True)
+
+    def _on_catalog_done(self, changed: bool):
+        self._cat_thread = None
+        manual = self._cat_manual
+        self._cat_manual = False
+        if self._dead:
+            return
+        if changed:
+            try:
+                keep = self.cb_model.currentData() or ""
+                self._fill_models(keep)     # 保留用户当前选中，没了按规则回退
+                self.refresh()
+            except RuntimeError:
+                return
+        if not manual:
+            return
+        # 手动刷新的结果一定要回话：用户点了按钮却「什么都没变」会以为坏了
+        try:
+            self.b_reload.setEnabled(True)
+            src = str((self._cat_meta or {}).get("source") or "")
+            n = len(local_llm.MODELS)
+            if src in ("cache", "stale-cache", "builtin"):
+                self.lb_hint.setText(
+                    T("⚠ 清单拉取失败（网络或镜像不可用），当前仍是 %d 个模型的本地清单")
+                    % n)
+            elif changed:
+                self.lb_hint.setText(T("✅ 清单已更新，共 %d 个模型") % n)
+            else:
+                self.lb_hint.setText(T("清单已是最新，共 %d 个模型") % n)
+            QTimer.singleShot(6000, self._restore_hint)
+        except RuntimeError:
+            pass
+
+    def _restore_hint(self):
+        """手动刷新的提示挂 6 秒后回到常规提示（refresh 会重算）"""
+        if self._dead:
+            return
+        try:
             self.refresh()
         except RuntimeError:
-            pass        # 界面已销毁
+            pass
 
     # ------------------------------------------------------------ 状态渲染
     def _render_loaded(self, running: bool):

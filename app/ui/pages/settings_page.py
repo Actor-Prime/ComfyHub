@@ -65,29 +65,50 @@ class _MirrorTestWorker(QThread):
         self.sig_done.emit({"ok": ok, "msg": msg, "ms": ms})
 
 
+def _mcp_state() -> tuple:
+    """MCP 导出用的实例状态：(是否远程, 导出基址, 端口, 实例 dict)
+
+    0.8.43：远程实例必须单独生成片段。第三方 comfyui-mcp 是**跑在本机**的
+    stdio 服务（由 AI 客户端拉起），控制远程靠 --comfyui-url 指向远端地址；
+    远程模式绝不能带 COMFYUI_CODE_PATH——那会让它误判成「本机安装」，
+    去扫本机空目录，日志/模型类工具全报错。
+    """
+    from app.config import load_config
+    from app import ai_tools
+    from app import api_base as apib
+    cfg = load_config()
+    inst = ai_tools.current_instance(cfg) or {}
+    port = int(inst.get("port") or 8188)
+    # 0.8.40：导出给外部 MCP 客户端的必须是**用户保存的地址**，不能是隧道端口
+    # （127.0.0.1:8189 只在 ComfyHub 进程活着时有效，粘到别的程序里必然连不上）
+    base = apib.saved_api_base(inst) or f"http://127.0.0.1:{port}"
+    return bool(apib.is_remote(inst)), base, port, inst
+
+
 def _mcp_snippets() -> tuple:
     """生成两段 MCP 配置：①ComfyHub 自带（零依赖）②comfyui-mcp（需 node）
     返回 (comfyhub片段, comfyui-mcp片段, 实例端口)"""
     import sys as _sys
     import json as _json
-    from app.config import load_config
-    from app import ai_tools
-    cfg = load_config()
-    inst = ai_tools.current_instance(cfg) or {}
-    port = int(inst.get("port") or 8188)
-    from app import api_base as apib
-    # 0.8.40：导出给外部 MCP 客户端的必须是**用户保存的地址**，不能是隧道端口
-    # （127.0.0.1:8189 只在 ComfyHub 进程活着时有效，粘到别的程序里必然连不上）
-    _base = apib.saved_api_base(inst) or f"http://127.0.0.1:{port}"
+    remote, base, port, inst = _mcp_state()
     exe = os.path.abspath(_sys.argv[0])
     a = _json.dumps({"comfyhub": {
         "command": exe, "args": ["mcp"]}}, ensure_ascii=False, indent=2)
-    b = _json.dumps({"comfyui": {
-        "command": "node",
-        "args": ["C:/path/to/node_modules/comfyui-mcp/dist/index.js"],
-        "env": {"COMFYUI_URL": _base,
-                "COMFYUI_CODE_PATH": inst.get("comfyui_path", "")}}},
-        ensure_ascii=False, indent=2)
+    if remote:
+        # 远程实例：官方推荐 npx 写法。主机非回环时 comfyui-mcp 自动进远程模式，
+        # 跳过 COMFYUI_PATH 探测；装 ComfyUI 本体 / comfy-cli / 读日志 / 删模型
+        # 会明确报错，生成、队列、工作流、Manager 装节点都可正常用。
+        b = _json.dumps({"comfyui": {
+            "command": "npx",
+            "args": ["-y", "comfyui-mcp", "--comfyui-url", base]}},
+            ensure_ascii=False, indent=2)
+    else:
+        b = _json.dumps({"comfyui": {
+            "command": "node",
+            "args": ["C:/path/to/node_modules/comfyui-mcp/dist/index.js"],
+            "env": {"COMFYUI_URL": base,
+                    "COMFYUI_CODE_PATH": inst.get("comfyui_path", "")}}},
+            ensure_ascii=False, indent=2)
     return a, b, port
 
 
@@ -1521,6 +1542,7 @@ class SettingsPage(QWidget):
                                        QApplication)
         try:
             a, b, port = _mcp_snippets()
+            remote, base, _port, inst = _mcp_state()
         except Exception as e:
             QMessageBox.warning(self, "生成配置失败", f"{type(e).__name__}: {e}")
             return
@@ -1528,10 +1550,17 @@ class SettingsPage(QWidget):
         dlg.setWindowTitle("外部 Agent 接入（MCP）")
         v = QVBoxLayout(dlg)
         lb1 = QLabel(
-            f"方式一：ComfyHub 自带 MCP 服务（推荐，零依赖）——\n"
-            f"把下面片段加进 AI 客户端的 mcp.json（当前实例端口 {port}）：")
+            "方式一：ComfyHub 自带 MCP 服务（推荐，零依赖）——\n"
+            "把下面片段加进 AI 客户端的 mcp.json。当前实例：")
+        if remote:
+            # 动态值单独一行，不拼进整句（i18n 铁律：整句分支不拼接）
+            lb1b = QLabel("%s（%s）" % (inst.get("name") or "远程实例", base))
+        else:
+            lb1b = QLabel("本机实例，端口 %d" % port)
+        lb1b.setStyleSheet("color:#7ec7ff;")
         lb1.setWordWrap(True)
         v.addWidget(lb1)
+        v.addWidget(lb1b)
         ed1 = QPlainTextEdit(a)
         ed1.setReadOnly(True)
         ed1.setFixedHeight(96)
@@ -1540,24 +1569,50 @@ class SettingsPage(QWidget):
         b1.clicked.connect(lambda: (QApplication.clipboard().setText(a),
                                     b1.setText("已复制")))
         v.addWidget(b1)
-        lb2 = QLabel(
-            "方式二：comfyui-mcp（需已装 node 与 comfyui-mcp 包）——\n"
-            "把路径改成实际安装位置后加入 mcp.json：")
-        lb2.setWordWrap(True)
-        v.addWidget(lb2)
-        ed2 = QPlainTextEdit(b)
-        ed2.setReadOnly(True)
-        ed2.setFixedHeight(120)
-        v.addWidget(ed2)
-        b2 = QPushButton("复制方式二")
-        b2.clicked.connect(lambda: (QApplication.clipboard().setText(b),
-                                    b2.setText("已复制")))
-        v.addWidget(b2)
+        if remote:
+            lb2 = QLabel(
+                "方式二：comfyui-mcp（需 node ≥18，npx 首次运行自动下载）——\n"
+                "已按远程地址生成，直接加入 mcp.json：")
+            lb2.setWordWrap(True)
+            v.addWidget(lb2)
+            ed2 = QPlainTextEdit(b)
+            ed2.setReadOnly(True)
+            ed2.setFixedHeight(120)
+            v.addWidget(ed2)
+            b2 = QPushButton("复制方式二")
+            b2.clicked.connect(lambda: (QApplication.clipboard().setText(b),
+                                        b2.setText("已复制")))
+            v.addWidget(b2)
+            # 远程模式三条硬约束：填错 CODE_PATH / 期望启停 / SSH 隧道的假本地
+            warn = QLabel(
+                "远程模式注意：\n"
+                "① 不要填 COMFYUI_CODE_PATH——远程没有本地代码目录，填了它会去扫本机空路径；\n"
+                "② 生成、队列、工作流、Manager 装节点可用；装 ComfyUI 本体 / comfy-cli / "
+                "读日志 / 删模型文件 会明确报错；\n"
+                "③ 若走 SSH 隧道（127.0.0.1 转发），在 env 里加 "
+                "\"COMFYUI_MCP_FORCE_REMOTE\": \"1\"，否则它当成本机安装。")
+            warn.setWordWrap(True)
+            warn.setStyleSheet("color:#f0a04b;")
+            v.addWidget(warn)
+        else:
+            lb2 = QLabel(
+                "方式二：comfyui-mcp（需已装 node 与 comfyui-mcp 包）——\n"
+                "把路径改成实际安装位置后加入 mcp.json：")
+            lb2.setWordWrap(True)
+            v.addWidget(lb2)
+            ed2 = QPlainTextEdit(b)
+            ed2.setReadOnly(True)
+            ed2.setFixedHeight(120)
+            v.addWidget(ed2)
+            b2 = QPushButton("复制方式二")
+            b2.clicked.connect(lambda: (QApplication.clipboard().setText(b),
+                                        b2.setText("已复制")))
+            v.addWidget(b2)
         tip = QLabel("两种方式二选一即可。配置写好后到 AI 客户端里重新加载/信任连接器才生效。")
         tip.setWordWrap(True)
         tip.setStyleSheet("color:#888;")
         v.addWidget(tip)
-        dlg.resize(560, 420)
+        dlg.resize(600, 520 if remote else 420)
         dlg.exec()
 
     # 保存前改动确认用的字段名（2026-11-06）

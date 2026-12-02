@@ -105,3 +105,6 @@ tools/mingw64/
 tools/.BUILDINFO
 tools/.MTREE
 tools/.PKGINFO
+
+# MCP 远程片段 + 模型清单刷新（0.8.43）
+!tests/test_mcp_remote_snippet.py

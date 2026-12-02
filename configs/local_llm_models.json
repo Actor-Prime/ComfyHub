@@ -23,7 +23,7 @@
     },
     {
       "id": "qwen3.5-4b-uncensored",
-      "name": "Qwen3.5-4B-Uncensored（看图 + 工具 + 无审查）",
+      "name": "Qwen3.5-4B-Uncensored（HauhauCS · 看图 + 工具）",
       "file": "Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf",
       "size": 2707513696,
       "vision": true,
@@ -41,7 +41,7 @@
     },
     {
       "id": "qwen3.6-35b-q6",
-      "name": "Qwen3.6-35B-Uncensored Q6（看图 + 无审查 · 大杯）",
+      "name": "Qwen3.6-35B-A3B Q6（HauhauCS 无审查 · 看图 大杯）",
       "file": "Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf",
       "size": 30649317504,
       "vision": true,
