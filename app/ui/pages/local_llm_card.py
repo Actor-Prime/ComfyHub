@@ -15,7 +15,9 @@ import math
 import threading
 import time
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent, QPointF, QRectF, QSize, Qt, QThread, QTimer, Signal,
+)
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QComboBox, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QProgressBar,
@@ -76,6 +78,36 @@ def _refresh_icon(color: str, size: int = 16) -> QIcon:
     p.end()
     pm.setDevicePixelRatio(dpr)
     return QIcon(pm)
+
+
+class _RefreshBtn(QPushButton):
+    """「刷新清单」按钮：图标颜色必须跟着主题走
+
+    2026-12-03 实测：QIcon 是把颜色**画进 pixmap** 的，而主窗的构造顺序是
+    「先建页面 → 再 apply_theme」（main_window.py:358 建页面、434 才上主题）。
+    所以构造时拿到的是默认深色口径的浅灰箭头，切到浅色主题后就是浅灰压浅底
+    ——看着仍然是个空按钮（客户 12-02 报的空方块就是这么来的，只修 padding
+    和字体字符还不够）。
+
+    做法：QSS 重新应用时 Qt 会给控件发 StyleChange/PaletteChange，这时候按
+    「当前」主题色重画一次图标。比在每个主题切换调用点手动刷新可靠。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("IconBtn")      # 清零 padding，否则图标被裁
+        self.setFixedSize(30, 28)
+        self.setIconSize(QSize(16, 16))
+        self.setCursor(Qt.PointingHandCursor)
+        self._repaint_icon()
+
+    def _repaint_icon(self):
+        self.setIcon(_refresh_icon(theme.fg("#dbe3ee")))
+
+    def changeEvent(self, e):
+        if e.type() in (QEvent.StyleChange, QEvent.PaletteChange):
+            self._repaint_icon()
+        super().changeEvent(e)
 
 
 def pending_model_switch(want: str, loaded: str, running: bool,
@@ -312,12 +344,9 @@ class LocalLlmCard(QGroupBox):
         row2.addWidget(self.cb_model, 1)
         # 手动刷新清单（2026-12-02 客户反馈「模型没更新到」）：自动拉取有 12h
         # 缓存，用户推了新配置或想让新模型立刻出现时不能干等，给个显式入口。
-        # 图标是画出来的，见 _refresh_icon 的注释（字符「⟳」在客户机上显示成空白）。
-        self.b_reload = QPushButton()
-        self.b_reload.setObjectName("IconBtn")      # 清零 padding，否则图标被裁
-        self.b_reload.setFixedSize(30, 28)
-        self.b_reload.setIconSize(QSize(16, 16))
-        self.b_reload.setIcon(_refresh_icon(theme.fg("#dbe3ee")))
+        # 图标是画出来的，见 _refresh_icon 的注释（字符「⟳」在客户机上显示成空白）；
+        # 颜色随主题重画，见 _RefreshBtn 的注释（构造时主题还没应用）
+        self.b_reload = _RefreshBtn()
         self.b_reload.setToolTip(T("立即从 git 重新拉取模型清单"))
         self.b_reload.setAccessibleName(T("刷新清单"))
         self.b_reload.clicked.connect(self._on_reload_catalog)

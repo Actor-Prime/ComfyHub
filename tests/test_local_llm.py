@@ -189,7 +189,11 @@ def main():
     # 但副作用必须打桩）。桩里故意停 0.3s —— 立即返回会让进度条在
     # 断言前就被回调隐藏，测得"假失败"
     import time as _t
-    L.download_binary = lambda log=print: (_t.sleep(0.3), False)[1]
+    # 桩必须收 control（2026-12-03）：0.8.46 起 worker 会把暂停/取消信号透传进来，
+    # 旧桩只吃 log 时会在调用处 TypeError → 线程立刻回 done → 进度条在断言前被隐藏，
+    # 表现成「点安装后进度条不出现」的假失败
+    L.download_binary = lambda log=print, control=None: (
+        _t.sleep(0.3), False)[1]
     card.b_install.click()          # 真实点按：防"接线断裂"
     app.processEvents()
     check("点安装后进度条出现", not card.bar.isHidden())

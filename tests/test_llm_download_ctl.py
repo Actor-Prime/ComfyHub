@@ -299,6 +299,36 @@ def test_ui():
     check("刷新按钮宽度 ≥ 28（够放 16px 图标）", card.b_reload.width() >= 28,
           str(card.b_reload.width()))
 
+    # ---- 主题切换后图标必须重画（2026-12-03 实测）----
+    # QIcon 把颜色烤进 pixmap；主窗是「先建页面 → 再 apply_theme」，构造时拿到
+    # 默认深色口径的浅灰箭头，切浅色主题后就是浅灰压浅底 —— 又是一个空按钮。
+    # 判别办法：抓按钮像素，看「最暗/最亮差」和背景中位亮度是否随主题翻转。
+    def _btn_lum():
+        img = card.b_reload.grab().toImage()
+        vals = []
+        for y in range(6, img.height() - 6):
+            for x in range(6, img.width() - 6):
+                c = img.pixelColor(x, y)
+                vals.append((c.red() * 299 + c.green() * 587
+                             + c.blue() * 114) // 1000)
+        vals.sort()
+        return vals[0], vals[len(vals) // 2], vals[-1]
+
+    from app.ui import theme as _th
+    _th.apply_theme(app, {"settings": {"theme": "light"}})
+    for _ in range(10):
+        app.processEvents()
+    _lo, _mid, _hi = _btn_lum()
+    check("切浅色后刷新图标仍高对比（浅灰压浅底的坑）",
+          _hi - _lo > 100 and _mid > 150,
+          "min=%d median=%d max=%d" % (_lo, _mid, _hi))
+    _th.apply_theme(app, {"settings": {"theme": "dark"}}, force=True)
+    for _ in range(10):
+        app.processEvents()
+    _lo, _mid, _hi = _btn_lum()
+    check("切回深色后刷新图标仍高对比", _hi - _lo > 100 and _mid < 120,
+          "min=%d median=%d max=%d" % (_lo, _mid, _hi))
+
     # ---- 初始态 ----
     if os.path.exists(part):
         os.remove(part)
