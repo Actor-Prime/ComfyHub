@@ -319,40 +319,14 @@ class _LogPage(QWizardPage):
         self._begin_detect()
 
     def _install_torch_step(self, mirror, wheels, log, prog=None):
+        # 2026-12-02：改走 install_torch_for_gpu —— 原先取 gpu.torch_variant
+        # （只有 cu126/cu130/cpu），AMD 一律装 CPU 版，客户 780M 装完才看到
+        # 「可装 ROCm 版」的提示却无处可点。现在 AMD 直接按 rocm_plan 装
+        # ROCm（含 gfx1103 家族冒充），失败自动回退 CPU 并在日志里点明。
         from app import bootstrap
-        gpu = bootstrap.detect_gpu()
-        log(f"显卡: {gpu.label}")
-        ok = bootstrap.install_torch(self.state.get("python_path"),
-                                     gpu.torch_variant, log=log, mirror=mirror,
-                                     wheels_dir=wheels, prog=prog)
-        if not ok:
-            if gpu.torch_variant != "cpu":
-                # 2026-10-31 修：回退要出声——静默 CPU 回退会吞掉失败根因，
-                # N 卡悄悄没了加速。失败原因在上文 pip/下载日志里，这里点明。
-                log("⚠️ CUDA 版 torch 安装失败（失败原因见上文日志），"
-                    "已回退 CPU 版保底运行——可点「重试」重装 CUDA 版")
-            bootstrap.install_torch(self.state.get("python_path"), "cpu",
-                                    log=log, mirror=mirror, prog=prog)
-        # GPU 加速验证（区分"torch 导入崩溃"与"正常但无 CUDA"两种失败）
-        try:
-            r = bootstrap.run([self.state["python_path"], "-c",
-                "import torch;print('CUDA_OK' if torch.cuda.is_available() else 'CUDA_NO')"],
-                capture_output=True, text=True, timeout=300)
-            if r.returncode != 0:
-                tail = ((r.stderr or "").strip().splitlines() or ["未知错误"])[-1]
-                log(f"❌ torch 无法导入（安装损坏或依赖不全）：{tail[:140]}")
-            else:
-                out = (r.stdout or "").strip()
-                if "CUDA_OK" in out:
-                    log("torch 安装完成，GPU 加速: ✅ 可用")
-                else:
-                    if gpu.vendor == "nvidia":
-                        log(f"⚠️ torch 安装完成，GPU 加速: 不可用（检测到 {gpu.name} "
-                            "却以 CPU 运行）——可点「重试」重装 CUDA 版")
-                    else:
-                        log("⚠️ torch 安装完成，GPU 加速: 不可用（将以 CPU 运行）")
-        except Exception:
-            log("torch 验证跳过")
+        bootstrap.install_torch_for_gpu(
+            self.state.get("python_path"), mirror, wheels_dir=wheels,
+            log=log, prog=prog)
 
     # ---------- 步进状态机 ----------
     def _begin_detect(self):

@@ -230,6 +230,24 @@ def pick_backend(gpu: "GpuInfo", dml_ok: bool = True) -> str:
     return "cpu"
 
 
+def pick_torch_variant(gpu: "GpuInfo") -> tuple:
+    """该显卡该装哪个 torch 变体 → (variant, rocm_plan)
+
+    N 卡 → (cu126/cu130, {})；AMD 能走 ROCm（含 gfx1103 家族冒充）→
+    ("rocm-gfx1100", plan)；其余 → ("cpu", {})。
+
+    2026-12-02 修（客户 780M 反馈）：向导与环境页原先直接取
+    gpu.torch_variant —— 那个字段只有 cu126/cu130/cpu 三种值（NVIDIA 语义），
+    AMD 机器永远是 "cpu"，于是装完 CPU 版、复验时才弹一句「可装 ROCm 版
+    启用显卡加速」，却没有任何安装入口。full_setup 走的是 rocm_plan，
+    两条路径口径不一致，这里统一成一个函数。
+    """
+    plan = rocm_plan(gpu)
+    if plan:
+        return plan["variant"], plan
+    return (getattr(gpu, "torch_variant", "") or "cpu"), {}
+
+
 def reg_cards() -> list:
     """从注册表枚举所有显示适配器：[(name, pnp_device_id, vram_mb)]
 
@@ -1282,6 +1300,93 @@ def _pip_report_wheels(python_exe: str, pkgs: list, index: str,
             pass
 
 
+def _http_text(url: str, timeout: int = 30) -> str:
+    """抓纯文本（带 UA，部分 CDN 会拒绝默认 python-urllib UA）。"""
+    req = urllib.request.Request(url, headers={"User-Agent": "ComfyHub"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def _py_tag_of(python_exe: str) -> str:
+    """目标解释器的 wheel 标签（cp313）——不能拿本进程的 sys.version_info，
+    因为可能正在给另一个便携 Python 装包。"""
+    try:
+        r = run([python_exe, "-c",
+                 "import sys;print('cp%d%d' % sys.version_info[:2])"],
+                capture_output=True, text=True, timeout=60)
+        return (r.stdout or "").strip().lower()
+    except Exception:
+        return ""
+
+
+def _rocm_wheels_from_index(index: str, py_tag: str = "",
+                            log=print) -> list | None:
+    """直接从 AMD ROCm 的 PEP 503 索引解析 torch + torchvision 的 wheel 清单。
+
+    为什么不能只靠 `_pip_report_wheels`：ROCm 源**没有 PEP 658 元数据文件**，
+    pip 的 --dry-run 必须把整个 wheel 下完才能读到元数据（实测 torch 单个
+    638MB）。下载到一半超时/断线就整条路径失败 → 退化为 CPU 版，客户
+    （780M）现场看到的就是「装完 CPU 版 + 一句可装 ROCm 的提示」。
+    这里只抓两个 ~330KB 的索引页挑出配对版本，再用 download_multi 断点续传
+    下大包，稳得多。
+
+    返回 [(fname, url, sha256)]（sha 为空 = 该源不提供，跳过校验）；
+    解析不出返回 None。
+    """
+    import re as _re
+    from urllib.parse import urljoin, unquote
+    py_tag = (py_tag or "").strip().lower()
+    if not py_tag:
+        return None
+    want = {"torch": {}, "torchvision": {}}
+    for pkg in want:
+        page = urljoin(index.rstrip("/") + "/", pkg + "/")
+        try:
+            html = _http_text(page)
+        except Exception as e:
+            log(f"⚠️ 读取 {pkg} 索引失败：{type(e).__name__}: {e}")
+            return None
+        for href in _re.findall(r'href="([^"]+\.whl)"', html, _re.I):
+            fname = unquote(href.rsplit("/", 1)[-1])
+            low = fname.lower()
+            if not low.startswith(pkg + "-") or "-win_amd64.whl" not in low:
+                continue
+            if f"-{py_tag}-" not in low:
+                continue
+            # torch-2.10.0+rocm7.14.0a20260611-cp313-cp313-win_amd64.whl
+            # torchvision-0.26.0a0+rocm7.12.0a20260223-cp313-...
+            ver = fname[len(pkg) + 1:].split("-cp", 1)[0]
+            m = _re.match(r"^(.+)\+rocm([0-9.]+)a(\d{8})$", ver)
+            if not m:
+                continue
+            key = (m.group(2), m.group(3))      # (rocm 版本, 构建日期)
+            want[pkg][key] = (fname, urljoin(page, href))
+    if not want["torch"]:
+        log("⚠️ ROCm 索引里没有匹配当前 Python 的 Windows torch 轮子")
+        return None
+    # 选最新的 torch，再配同一次构建的 torchvision（同一 rocm 版本 + 日期最稳）
+    keys = sorted(want["torch"], key=lambda k: (tuple(int(x) for x in
+                    k[0].split(".") if x.isdigit()), k[1]), reverse=True)
+    for key in keys:
+        tv = want["torchvision"].get(key)
+        if tv:
+            t = want["torch"][key]
+            log(f"ROCm 轮子：{t[0]} + {tv[0]}")
+            return [(t[0], t[1], ""), (tv[0], tv[1], "")]
+        # torchvision 落后一两天是常态：同 rocm 版本里取不晚于 torch 的最新一个
+        cands = [k for k in want["torchvision"] if k[0] == key[0] and k[1] <= key[1]]
+        if cands:
+            k2 = max(cands, key=lambda k: k[1])
+            t, tv = want["torch"][key], want["torchvision"][k2]
+            log(f"ROCm 轮子：{t[0]} + {tv[0]}（torchvision 最近构建）")
+            return [(t[0], t[1], ""), (tv[0], tv[1], "")]
+    # 实在配不上：只装 torch（少个 torchvision 也能跑大部分工作流）
+    key = keys[0]
+    t = want["torch"][key]
+    log(f"⚠️ 找不到配对的 torchvision，仅安装 {t[0]}")
+    return [(t[0], t[1], "")]
+
+
 def _torch_post_check(python_exe: str, variant: str, log=print) -> bool:
     """安装后自检：import 能过 + 版本对得上变体（装 cu 出 +cpu = 失败）。
     磁盘满时 pip 可能报成功但留下损坏文件；pip"已满足"也可能装了个寂寞。
@@ -1400,8 +1505,22 @@ def install_torch(python_exe: str, variant: str, log=print,
     #   pip --dry-run --report 解析 wheel 清单 → download_multi 多源断点续传预下载
     #   到 wheels_dir（sha256 校验，已下过的秒复用）→ 本地 wheel 显式安装
     #   （显式文件路径不会被 pip"已满足"跳过）。
-    plan = _pip_report_wheels(python_exe, pkgs, idx, log)
-    if plan and all(any(f.startswith(p + "-") for f, _, _ in plan) for p in pkgs):
+    # ★ 2026-12-02（客户 780M）：ROCm 源**没有 PEP 658 元数据**，pip --dry-run
+    #   会把 638MB 的 torch 整包拖下来才读到 metadata，超时即整条路径失败。
+    #   改走 _rocm_wheels_from_index（只抓 330KB 索引页、按 rocm 版本+构建日期
+    #   配对 torch/torchvision），失败再退回 dry-run 解析。
+    plan = None
+    if rocm:
+        plan = _rocm_wheels_from_index(idx, _py_tag_of(python_exe), log)
+    if not plan:
+        plan = _pip_report_wheels(python_exe, pkgs, idx, log)
+    if rocm:
+        # 只装到 torch（缺 torchvision）也可以跑大部分工作流，别因此回退 CPU
+        ready = bool(plan) and any(f.startswith("torch-") for f, _, _ in plan)
+    else:
+        ready = bool(plan) and all(
+            any(f.startswith(p + "-") for f, _, _ in plan) for p in pkgs)
+    if ready:
         wheel_paths = []
         for fname, url, sha in plan:
             dest = os.path.join(wdir, fname)
@@ -1455,6 +1574,83 @@ def install_torch(python_exe: str, variant: str, log=print,
     if r.returncode != 0:
         return False
     return _torch_post_check(python_exe, variant, log)
+
+
+def install_torch_for_gpu(python_exe: str, mirror: str,
+                          wheels_dir: str | None = None, log=print,
+                          prog=None, allow_fallback: bool = True) -> dict:
+    """按本机显卡自动选变体并安装 torch（向导/环境页的统一入口）。
+
+    2026-12-02：原先向导 _install_torch_step 与环境页修复项各自拿
+    gpu.torch_variant，AMD 永远装 CPU 版，用户只能看到「可装 ROCm 版」的
+    提示却没法装。这里把「选变体 → 装 → 失败回退 → 验证」收成一条，
+    向导重试、环境页修复、全量安装三条路走同一份逻辑。
+
+    返回 {ok, variant, gpu_ok, hip, gpu, rocm}
+    """
+    gpu = detect_gpu()
+    variant, plan = pick_torch_variant(gpu)
+    log(f"显卡: {gpu.label}")
+    if plan:
+        log(f"后端: ROCm（{plan['note']}）")
+        log(f"开始安装 torch（{variant}），ROCm 包约 3~5GB（比 CUDA 版更大），"
+            "只从 AMD 官方源下载、无国内镜像，请耐心等待…")
+        if plan["hsa"]:
+            # 真正注入点在 app/process.py（每次启动按当前显卡动态判定），
+            # 这里只把结论打进日志，方便用户对照排查
+            log(f"  启动时将自动注入 HSA_OVERRIDE_GFX_VERSION={plan['hsa']}"
+                f"（让运行时按 {plan['arch']} 的内核走）")
+    else:
+        log(f"开始安装 torch（{variant}）"
+            + ("，CUDA 包约 1.5~2.5GB，请耐心等待…" if variant != "cpu" else "…"))
+
+    ok = install_torch(python_exe, variant, log=log, mirror=mirror,
+                       wheels_dir=wheels_dir, prog=prog)
+    if not ok and variant != "cpu" and allow_fallback:
+        kind = "ROCm" if plan else "CUDA"
+        # 回退要出声：静默 CPU 回退会吞掉失败根因（2026-10-31 的教训）
+        log(f"⚠️ {kind} 版 torch 安装失败（失败原因见上文日志），"
+            f"已回退 CPU 版保底运行——可点「重试」重装 {kind} 版，"
+            "或点「跳过此步」先按 CPU 使用")
+        if install_torch(python_exe, "cpu", log=log, mirror=mirror, prog=prog):
+            variant = "cpu"
+            ok = True
+
+    # 加速自检：ROCm 在 Windows 上同样以 torch.cuda.is_available() 表示，
+    # 必须靠 torch.version.hip 认出「装的是 ROCm 版」而不是继续当 CPU 版劝重装
+    gpu_ok, hip = False, ""
+    try:
+        r = run([python_exe, "-c",
+                 "import torch;"
+                 "print('HIP=' + (getattr(torch.version, 'hip') or ''));"
+                 "print('CUDA_OK' if torch.cuda.is_available() else 'CUDA_NO')"],
+                capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            tail = ((r.stderr or "").strip().splitlines() or ["未知错误"])[-1]
+            log(f"❌ torch 无法导入（安装损坏或依赖不全）：{tail[:140]}")
+        else:
+            out = (r.stdout or "").strip()
+            for ln in out.splitlines():
+                if ln.startswith("HIP="):
+                    hip = ln[4:].strip()
+            gpu_ok = "CUDA_OK" in out
+            tag = ("ROCm/HIP " + hip) if hip else "CUDA"
+            if gpu_ok:
+                log(f"torch 安装完成，GPU 加速（{tag}）: ✅ 可用")
+            elif plan or hip:
+                log(f"⚠️ torch 安装完成（{tag}），但加速未点亮"
+                    "（这类卡属实验性路径，可能仍需换独立显卡）"
+                    "——可点「跳过此步」先按 CPU 使用")
+            elif getattr(gpu, "vendor", "") == "nvidia":
+                log(f"⚠️ torch 安装完成，GPU 加速: 不可用（检测到 {gpu.name} "
+                    "却以 CPU 运行）——可点「重试」重装 CUDA 版")
+            else:
+                log("⚠️ torch 安装完成，GPU 加速: 不可用（将以 CPU 运行）")
+    except Exception:
+        log("torch 验证跳过")
+
+    return {"ok": bool(ok), "variant": variant, "gpu_ok": gpu_ok,
+            "hip": hip, "gpu": gpu, "rocm": plan}
 
 
 def install_comfyui_requirements(python_exe: str, comfyui_path: str, log=print,
@@ -1655,8 +1851,10 @@ def detect_torch_step(python_exe):
                         "建议更新为 CUDA 版以启用显卡加速", {})
             plan = rocm_plan(gpu)
             if plan:
+                # 点明「重试 = 装 ROCm」：客户 780M 装完 CPU 版后只看到
+                # 「可装 ROCm 版」的结论，不知道怎么装（2026-12-02）
                 return ("cpu", f"已装 torch {ver}（CPU 版）——检测到 {gpu.name}，"
-                        f"可装 ROCm 版启用显卡加速（{plan['note']}）", {})
+                        f"点「重试」可改装 AMD 显卡加速版（{plan['note']}）", {})
             return "ok", f"已装 torch {ver}（CPU 版）——未检测到受支持的显卡，已是合适版本", {}
         return "ok", f"已装 torch {ver}（CUDA {cuda}）——已就绪", {}
     except Exception as e:
@@ -1725,10 +1923,9 @@ def full_setup(target_dir: str, python_exe: str | None, mirror_name: str,
         log("── 步骤 4/4：检测显卡并安装 PyTorch ──")
         gpu = detect_gpu()
         log(f"显卡: {gpu.label}")
-        # 后端决策：N 卡 CUDA / A 卡 ROCm / 其余 CPU。
-        # 2026-11-19 起 AMD 走 ROCm（含 gfx1103 核显的家族冒充，见 rocm_plan）
-        rplan = rocm_plan(gpu)
-        variant = rplan["variant"] if rplan else gpu.torch_variant
+        # 后端决策：N 卡 CUDA / A 卡 ROCm / 其余 CPU。统一走 pick_torch_variant
+        # （与向导、环境页同一口径，2026-12-02）
+        variant, rplan = pick_torch_variant(gpu)
         if rplan:
             log(f"后端: ROCm（{rplan['note']}）")
             log(f"开始安装 torch（{variant}），ROCm 包约 3~5GB（比 CUDA 版更大），"

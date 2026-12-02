@@ -288,13 +288,16 @@ class FixWorker(QThread):
                 p = install_portable_python(tools_root(), log=self._log)
                 self.sig_done.emit(self.idx, bool(p), p or "安装失败")
             elif self.kind == "torch":
-                from app.bootstrap import install_torch, detect_gpu, tools_root
-                gpu = detect_gpu()
-                variant = getattr(gpu, "torch_variant", "") or "cu126"
-                ok = install_torch(self.inst.get("python_path", ""), variant,
-                                   log=self._log,
-                                   wheels_dir=os.path.join(tools_root(), "wheels"))
-                self.sig_done.emit(self.idx, bool(ok), f"torch {variant}")
+                from app.bootstrap import (install_torch_for_gpu, tools_root,
+                                           PYPI_MIRRORS)
+                # 2026-12-02：同向导 —— 按显卡选变体（AMD 走 ROCm），不再一律
+                # 拿 gpu.torch_variant（那字段只有 cu/cpu，AMD 永远 CPU 版）
+                info = install_torch_for_gpu(
+                    self.inst.get("python_path", ""), PYPI_MIRRORS["官方"],
+                    wheels_dir=os.path.join(tools_root(), "wheels"),
+                    log=self._log)
+                variant = info.get("variant") or "cpu"
+                self.sig_done.emit(self.idx, bool(info.get("ok")), f"torch {variant}")
             else:
                 self.sig_done.emit(self.idx, False, "该项不支持自动修复")
         except Exception as e:                       # noqa: BLE001

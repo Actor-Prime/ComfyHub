@@ -108,3 +108,6 @@ tools/.PKGINFO
 
 # MCP 远程片段 + 模型清单刷新（0.8.43）
 !tests/test_mcp_remote_snippet.py
+
+# AMD ROCm 接线与索引解析（0.8.45）
+!tests/test_amd_rocm_wiring.py
