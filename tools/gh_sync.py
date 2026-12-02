@@ -69,7 +69,15 @@ def req(url, obj=None, method=None, raw=None, ctype="application/json"):
             b = resp.read()
             return resp.status, json.loads(b) if b else None
     except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read() or b"{}")
+        body = e.read() or b"{}"
+        try:
+            return e.code, json.loads(body)
+        except (ValueError, TypeError):
+            # 网关/代理错误页（HTML 或空体）不是 JSON——原样带状态码返回，
+            # 由调用方打印定位（此前 json.loads 直接崩，真实错误被吞）
+            return e.code, {"raw": body[:300].decode("utf-8", "replace")}
+    except urllib.error.URLError as e:
+        return 0, {"error": str(e)[:300]}
 
 
 def git(*args, binary=False):
