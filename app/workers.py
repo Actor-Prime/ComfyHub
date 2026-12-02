@@ -133,6 +133,7 @@ class ScanWorker(QThread):
 class SetupWorker(QThread):
     """全自动一键安装线程（bootstrap.full_setup）"""
     sig_log = Signal(str)
+    sig_prog = Signal(str)         # pip 下载字节进度（单行原地刷新文案）
     sig_progress = Signal(int, int)     # step, total
     sig_done = Signal(bool, dict, str)  # ok, result, errmsg
 
@@ -151,7 +152,8 @@ class SetupWorker(QThread):
                 self.target_dir, self.python_exe, self.mirror, self.proxy,
                 log=lambda m: self.sig_log.emit(str(m)),
                 install_torch_flag=self.install_torch_flag,
-                progress=lambda s, t: self.sig_progress.emit(s, t))
+                progress=lambda s, t: self.sig_progress.emit(s, t),
+                prog=lambda m: self.sig_prog.emit(str(m)))
             self.sig_done.emit(True, res, "")
         except Exception as e:
             self.sig_done.emit(False, {}, str(e))

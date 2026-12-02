@@ -57,6 +57,8 @@ temp/
 # 本地模型清单动态化（git 权威源 configs/local_llm_models.json，2026-12-02）
 !tests/test_local_llm.py
 !tests/test_local_llm_catalog.py
+# pip 下载进度条（--progress-bar raw + 原地刷新，2026-12-02 客户需求）
+!tests/test_pip_progress.py
 tests/_i18n_left.txt
 
 # 竞品黑盒分析产物（截图不入库，结论记 docs/COMPETITORS.md）

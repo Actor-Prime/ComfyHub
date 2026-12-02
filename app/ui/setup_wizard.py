@@ -35,17 +35,19 @@ def default_install_dir() -> str:
     return os.path.join(_program_base(), "ComfyUI")
 
 
-def install_requirements_then_manager(state: dict, log=print, mirror: str = "") -> bool:
+def install_requirements_then_manager(state: dict, log=print, mirror: str = "",
+                                      prog=None) -> bool:
     """装 ComfyUI 本体依赖，成功后顺手把 ComfyUI-Manager 自己的依赖也装齐
 
     顺序讲究：Manager 是解压进来的（`install_comfyui_manager` 只解压），它的
     requirements（GitPython / PyGithub / typer …）以前没人管，全新机器上它一开
     就是残的。放在这一步而不是解压那一步，是因为这里本体依赖已就位、约束文件
     能把已装版本钉死；失败只提示不阻断 —— 本体能跑比 Manager 完整重要。
+    prog: pip 下载字节进度回调（单行原地刷新文案），None 时无进度显示。
     """
     ok = bootstrap.install_comfyui_requirements(
         state.get("python_path"), state.get("comfyui_path"),
-        log=log, mirror=mirror)
+        log=log, mirror=mirror, prog=prog)
     if ok:
         try:
             bootstrap.install_manager_deps(
@@ -63,6 +65,10 @@ class _LogPage(QWizardPage):
     # ★ 跨线程日志信号：后台 worker 只能 emit，绝不能直接碰 Qt 控件
     #  （直接调用 UI 方法 = 非 GUI 线程操作 QPlainTextEdit → Qt 堆损坏 0xc0000374）
     sig_ui_log = Signal(str)
+    # ★ 下载进度信号：与日志分开——进度行要在原行内反复刷新（原地替换），
+    #   混进 _on_log 会每 0.3s append 一行把日志灌爆。名字 sig_prog 已在
+    #   swap_worker/_swap_worker 的信号断开列表里预留。
+    sig_ui_prog = Signal(str)
 
     STEP_TITLES = ["准备 Python 环境", "下载 ComfyUI 源码",
                    "安装 ComfyUI 依赖", "安装 PyTorch（按显卡匹配）"]
@@ -104,8 +110,10 @@ class _LogPage(QWizardPage):
         self._decision_visible(False)
         self.worker = None
         self.result_data = {}
+        self._prog_on = False      # 当前末行是否为进度行（决定原地替换 vs 追加）
         # ★ 跨线程日志：worker 线程只 emit 信号，由主线程执行 _on_log 更新 UI
         self.sig_ui_log.connect(self._on_log)
+        self.sig_ui_prog.connect(self._on_prog)
 
     # ---------- 入口 ----------
     def start(self, target_dir, python_exe, mirror, proxy, torch_flag, on_done,
@@ -188,6 +196,7 @@ class _LogPage(QWizardPage):
         mirror_url = bootstrap.PYPI_MIRRORS.get(
             mirror, bootstrap.PYPI_MIRRORS["阿里云"])
         log = self.sig_ui_log.emit
+        prog = self.sig_ui_prog.emit
         _tools_root = bootstrap.tools_root()
         self.plan = [
             {"title": "准备 Python 环境",
@@ -200,12 +209,12 @@ class _LogPage(QWizardPage):
                  self.state.get("python_path"), comfy_path),
              "install": lambda: bootstrap.install_comfyui_requirements(
                  self.state.get("python_path"), comfy_path,
-                 log=log, mirror=mirror_url)},
+                 log=log, mirror=mirror_url, prog=prog)},
             {"title": "安装 PyTorch（按显卡匹配）",
              "detect": lambda: bootstrap.detect_torch_step(
                  self.state.get("python_path")),
              "install": lambda: self._install_torch_step(
-                 mirror_url, os.path.join(_tools_root, "wheels"), log)},
+                 mirror_url, os.path.join(_tools_root, "wheels"), log, prog)},
         ]
         self.bar.setRange(0, 3)
         self.cur = 0
@@ -217,6 +226,7 @@ class _LogPage(QWizardPage):
         self.lb_step.setText("全新安装（空目录）：自动执行全部步骤…")
         self.worker = SetupWorker(target_dir, python_exe, mirror, proxy, torch_flag)
         self.worker.sig_log.connect(self._on_log)
+        self.worker.sig_prog.connect(self._on_prog)
         self.worker.sig_progress.connect(self._on_progress)
         self.worker.sig_done.connect(lambda ok, res, err: self.on_done(ok, res, err))
         self.worker.start()
@@ -240,6 +250,7 @@ class _LogPage(QWizardPage):
         # ★ 关键：后台线程的日志只能走信号（emit），由主线程执行 _on_log。
         #   直接把 self._on_log 传进 worker 会导致跨线程操作 Qt 控件 → 堆损坏崩溃
         log = self.sig_ui_log.emit
+        prog = self.sig_ui_prog.emit
 
         def _install_source_with_manager():
             """源码安装 + 附带 ComfyUI-Manager（全新安装的标配插件商店）"""
@@ -283,7 +294,7 @@ class _LogPage(QWizardPage):
 
         def _install_requirements_with_manager():
             return install_requirements_then_manager(
-                self.state, log=log, mirror=mirror)
+                self.state, log=log, mirror=mirror, prog=prog)
 
         plan = [
             {"title": self.STEP_TITLES[0],
@@ -301,18 +312,19 @@ class _LogPage(QWizardPage):
             plan.append({"title": self.STEP_TITLES[3],
                          "detect": lambda: bootstrap.detect_torch_step(
                              self.state.get("python_path")),
-                         "install": lambda: self._install_torch_step(mirror, wheels, log)})
+                         "install": lambda: self._install_torch_step(
+                             mirror, wheels, log, prog)})
         self.plan = plan[:total]
         self.cur = 0
         self._begin_detect()
 
-    def _install_torch_step(self, mirror, wheels, log):
+    def _install_torch_step(self, mirror, wheels, log, prog=None):
         from app import bootstrap
         gpu = bootstrap.detect_gpu()
         log(f"显卡: {gpu.label}")
         ok = bootstrap.install_torch(self.state.get("python_path"),
                                      gpu.torch_variant, log=log, mirror=mirror,
-                                     wheels_dir=wheels)
+                                     wheels_dir=wheels, prog=prog)
         if not ok:
             if gpu.torch_variant != "cpu":
                 # 2026-10-31 修：回退要出声——静默 CPU 回退会吞掉失败根因，
@@ -320,7 +332,7 @@ class _LogPage(QWizardPage):
                 log("⚠️ CUDA 版 torch 安装失败（失败原因见上文日志），"
                     "已回退 CPU 版保底运行——可点「重试」重装 CUDA 版")
             bootstrap.install_torch(self.state.get("python_path"), "cpu",
-                                    log=log, mirror=mirror)
+                                    log=log, mirror=mirror, prog=prog)
         # GPU 加速验证（区分"torch 导入崩溃"与"正常但无 CUDA"两种失败）
         try:
             r = bootstrap.run([self.state["python_path"], "-c",
@@ -561,6 +573,8 @@ class _LogPage(QWizardPage):
             return "#5cc98f", False
         if s.startswith("──") or s.startswith("═"):
             return "#6fc3ff", True
+        if s.startswith("⏳"):                # pip 下载进度（原地刷新行）
+            return "#7ec7ff", False
         if s.startswith("↓") or s.startswith("📥") or "下载" in s:
             return "#7ec7ff", False
         if s.startswith("$ "):
@@ -569,6 +583,7 @@ class _LogPage(QWizardPage):
 
     def _on_log(self, msg):
         import html as _html
+        self._prog_on = False   # 普通行到来：末行进度行已被钉住，后续进度须追加
         # ★ 落盘（2026-10-26 修：此前只写 UI，install/repair 日志文件只有头部没有正文，
         #   出问题时无从排查）——追加写入本次安装/修复日志文件
         _path = getattr(self, "_install_log_path", "")
@@ -593,6 +608,25 @@ class _LogPage(QWizardPage):
                     _f.write(f"[{_dt.datetime.now():%H:%M:%S}] {msg}\n")
             except OSError:
                 pass
+
+    def _on_prog(self, msg):
+        """下载进度行：原地替换末行（不落盘——进度行是高频刷新的瞬态，
+        写进安装日志只会灌爆文件；关键节点行仍走 _on_log 正常落盘）。"""
+        import html as _html
+        from PySide6.QtGui import QTextCursor
+        _color, _bold = self._log_css(msg)
+        _w = "font-weight:bold;" if _bold else ""
+        frag = f'<span style="color:{_color};{_w}">{_html.escape(msg)}</span>'
+        cur = self.log.textCursor()
+        if self._prog_on:
+            # 上一行就是进度行：选中该行整行并替换（blockCount 不变）
+            cur.movePosition(QTextCursor.End)
+            cur.movePosition(QTextCursor.StartOfBlock, QTextCursor.KeepAnchor)
+            cur.insertHtml(frag)
+        else:
+            self.log.appendHtml(frag)
+            self._prog_on = True
+        self.log.moveCursor(QTextCursor.End)
 
     def _on_progress(self, step, total):
         pass

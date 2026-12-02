@@ -1100,14 +1100,79 @@ def install_manager_deps(comfyui_path: str, python_exe: str, log=print,
 
 
 # ---------------- pip / torch / 依赖 ----------------
+# pip --progress-bar raw 的输出行：`Progress <已下载字节> of <总字节>`
+# （行尾 \n 单独成行，不会像 \r 单行重绘那样阻塞 readline）
+_PROG_RE = re.compile(r"Progress\s+(\d+)\s+of\s+(\d+)\s*$")
+
+
+class _ProgFeed:
+    """把 pip raw 模式的字节进度节流成单行进度文案。
+
+    pip>=23 的 raw 进度条自身每 0.25s 输出一行 `Progress <got> of <total>`
+    （见 pip._internal.cli.progress_bars._raw_progress_bar）；这里再做一层
+    >=0.3s 节流 + 完成行必出，供 UI 侧原地替换刷新——直接 append 会把日志
+    灌爆（126 MB 的包约 500 行）。速率按 >=0.5s 采样点做指数平滑，
+    字节数回退（换下一个包下载）时重置采样基准。"""
+
+    def __init__(self, interval: float = 0.3, clock=None):
+        import time as _t
+        self._interval = interval
+        self._clock = clock or _t.monotonic
+        self._last_t = None        # 上次渲染时刻（None = 还没出过文案）
+        self._sp_t = None          # 速率采样基准时刻/字节
+        self._sp_got = 0
+        self._speed = 0.0          # 平滑后的 B/s
+
+    def feed(self, got: int, total: int) -> str | None:
+        """喂一行进度；返回要显示的文案，被节流命中时返回 None。"""
+        now = self._clock()
+        if self._sp_t is None or got < self._sp_got:
+            self._sp_t, self._sp_got = now, got      # 首行/换包：重置基准
+        elif now - self._sp_t >= 0.5:
+            inst = (got - self._sp_got) / (now - self._sp_t)
+            self._speed = inst if self._speed <= 0 else \
+                self._speed * 0.6 + inst * 0.4       # EMA 平滑防跳变
+            self._sp_t, self._sp_got = now, got
+        done = total > 0 and got >= total
+        if not done and self._last_t is not None and \
+                now - self._last_t < self._interval:
+            return None
+        self._last_t = now
+        return self._fmt(got, total)
+
+    def _fmt(self, got: int, total: int) -> str:
+        pct = 100.0 if total <= 0 else min(100.0, got * 100.0 / total)
+        n = max(0, min(10, int(pct / 10.0 + 0.5)))
+        bar = "█" * n + "░" * (10 - n)
+        if total >= 1048576:
+            size = f"{got / 1048576:.1f}/{total / 1048576:.1f} MB"
+        elif total >= 1024:
+            size = f"{got / 1024:.0f}/{total / 1024:.0f} KB"
+        else:
+            size = f"{got}/{total} B"
+        out = f"⏳ {pct:.0f}% {bar} {size}"
+        sp = self._speed
+        if sp >= 1048576:
+            out += f" {sp / 1048576:.1f} MB/s"
+        elif sp >= 1024:
+            out += f" {sp / 1024:.0f} KB/s"
+        elif sp > 0:
+            out += f" {sp:.0f} B/s"
+        return out
+
+
 def pip_install(python_exe: str, pkgs: list, index_url: str, log=print,
-                extra: list | None = None, timeout: int = 5400) -> bool:
+                extra: list | None = None, timeout: int = 5400,
+                prog=None) -> bool:
     """流式执行 pip：逐行实时输出（装依赖可能要几分钟，必须可见进度）。
-    --retries/--timeout 限制单包卡顿；--progress-bar off 避免 \r 进度条阻塞读取。"""
+    --retries/--timeout 限制单包卡顿；--progress-bar raw 输出逐行的
+    `Progress <got> of <total>`（行尾 \n，不会像 \r 单行进度条阻塞读取）。
+    prog 非 None：进度行经 _ProgFeed 节流渲染成单行进度文案交 prog 回调；
+    prog 为 None：进度行直接丢弃——旧调用点零改动，也不被 raw 输出刷屏。"""
     import subprocess as _sp
     import time as _time
     cmd = [python_exe, "-s", "-m", "pip", "install", "--no-warn-script-location",
-           "--retries", "3", "--timeout", "60", "--progress-bar", "off",
+           "--retries", "3", "--timeout", "60", "--progress-bar", "raw",
            "-i", index_url] + pkgs
     if extra:
         cmd += extra
@@ -1125,6 +1190,7 @@ def pip_install(python_exe: str, pkgs: list, index_url: str, log=print,
         return False
     start = _time.time()
     tail = []
+    feed = _ProgFeed() if prog else None
     while True:
         line = proc.stdout.readline()
         if not line:
@@ -1138,6 +1204,14 @@ def pip_install(python_exe: str, pkgs: list, index_url: str, log=print,
             continue
         line = line.strip()
         if not line or "[safe-delete]" in line:
+            continue
+        m = _PROG_RE.match(line)
+        if m:
+            # 进度行：不进 tail、不走 log（否则 126MB 的包灌 500 行日志）
+            if feed is not None:
+                txt = feed.feed(int(m.group(1)), int(m.group(2)))
+                if txt:
+                    prog(txt)
             continue
         tail = (tail + [line])[-12:]
         log("  " + line[:160])
@@ -1250,7 +1324,8 @@ def _torch_post_check(python_exe: str, variant: str, log=print) -> bool:
 
 
 def install_torch(python_exe: str, variant: str, log=print,
-                  mirror: str = PYPI_MIRRORS["官方"], wheels_dir: str | None = None) -> bool:
+                  mirror: str = PYPI_MIRRORS["官方"], wheels_dir: str | None = None,
+                  prog=None) -> bool:
     """按变体安装 torch 三件套。
     · 磁盘空间预检：cu 版需约 6GB（解压+安装），不足直接失败并明确提示
       （磁盘满会留下 0 字节 DLL → import 时报 WinError 193，事后极难排查）
@@ -1298,7 +1373,8 @@ def install_torch(python_exe: str, variant: str, log=print,
         force_flags = ["--force-reinstall", "--no-deps"]
 
     if variant == "cpu":
-        if not pip_install(python_exe, pkgs, mirror, log=log, extra=force_flags):
+        if not pip_install(python_exe, pkgs, mirror, log=log,
+                           extra=force_flags, prog=prog):
             return False
         return _torch_post_check(python_exe, variant, log)
 
@@ -1352,7 +1428,7 @@ def install_torch(python_exe: str, variant: str, log=print,
                     log(f"❌ {fname} 多源下载失败")
                     return False
             wheel_paths.append(dest)
-        if not pip_install(python_exe, wheel_paths, mirror, log=log):
+        if not pip_install(python_exe, wheel_paths, mirror, log=log, prog=prog):
             return False
         return _torch_post_check(python_exe, variant, log)
 
@@ -1382,15 +1458,16 @@ def install_torch(python_exe: str, variant: str, log=print,
 
 
 def install_comfyui_requirements(python_exe: str, comfyui_path: str, log=print,
-                                 mirror: str = PYPI_MIRRORS["阿里云"]) -> bool:
+                                 mirror: str = PYPI_MIRRORS["阿里云"],
+                                 prog=None) -> bool:
     req = os.path.join(comfyui_path, "requirements.txt")
-    if pip_install(python_exe, ["-r", req], mirror, log=log):
+    if pip_install(python_exe, ["-r", req], mirror, log=log, prog=prog):
         return True
     # 失败（常见：SSL 中断/镜像抖动）→ 换清华源重试一次
     alt = PYPI_MIRRORS.get("清华") or PYPI_MIRRORS.get("上交")
     if alt and alt != mirror:
         log(f"⚠️ 首次安装失败，自动换镜像重试：{alt}")
-        if pip_install(python_exe, ["-r", req], alt, log=log):
+        if pip_install(python_exe, ["-r", req], alt, log=log, prog=prog):
             return True
     log("❌ 依赖安装失败：网络中断或镜像不可用。可更换 PyPI 镜像后重试，"
         "或直接点「再次检测」重走本步。")
@@ -1587,11 +1664,12 @@ def verify_comfyui_runnable(python_exe, comfyui_path=None):
 
 def full_setup(target_dir: str, python_exe: str | None, mirror_name: str,
                proxy: str, log=print, install_torch_flag: bool = True,
-               progress=None) -> dict:
+               progress=None, prog=None) -> dict:
     """完整环境安装流程。
     python_exe 为 None 时自动安装便携 Python。
     返回 {comfyui_path, python_path} 或抛异常。
-    progress: 可选回调 (step, total) 用于进度条。
+    progress: 可选回调 (step, total) 用于步骤进度条。
+    prog: 可选回调 (str) 用于 pip 下载字节进度（原地刷新的单行文案）。
     """
     steps_total = 4 if install_torch_flag else 3
     mirror = PYPI_MIRRORS.get(mirror_name, PYPI_MIRRORS["阿里云"])
@@ -1612,7 +1690,8 @@ def full_setup(target_dir: str, python_exe: str | None, mirror_name: str,
     # Step 3: 依赖
     if progress: progress(3, steps_total)
     log(f"── 步骤 3/{steps_total}：安装 ComfyUI 依赖（{mirror_name} 镜像）──")
-    if not install_comfyui_requirements(py, cpath, log=log, mirror=mirror):
+    if not install_comfyui_requirements(py, cpath, log=log, mirror=mirror,
+                                        prog=prog):
         raise RuntimeError("依赖安装失败，请查看日志后重试")
 
     # Step 4: torch
@@ -1638,10 +1717,11 @@ def full_setup(target_dir: str, python_exe: str | None, mirror_name: str,
         else:
             log(f"开始安装 torch（{variant}），CUDA 包约 1.5~2.5GB，请耐心等待…")
         ok = install_torch(py, variant, log=log, mirror=mirror,
-                           wheels_dir=os.path.join(tools_root(), "wheels"))
+                           wheels_dir=os.path.join(tools_root(), "wheels"),
+                           prog=prog)
         if not ok:
             log(f"{variant} 版 torch 安装失败，回退 CPU 版（功能可用但速度慢）")
-            install_torch(py, "cpu", log=log, mirror=mirror)
+            install_torch(py, "cpu", log=log, mirror=mirror, prog=prog)
         # GPU 加速验证（ROCm 在 Windows 上同样以 torch.cuda.is_available() 表示）
         try:
             r = run([py, "-c",
