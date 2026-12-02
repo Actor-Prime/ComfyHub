@@ -857,6 +857,14 @@ EN_DICT = {
     # ================= 反馈与诊断（2026-11-06 方案A）=================
     "反馈与诊断…": "Feedback & diagnostics…",
     "反馈与诊断": "Feedback & diagnostics",
+
+    # ---- 导出日志包（2026-12-02）----
+    "导出日志包…": "Export log bundle…",
+    "导出日志包": "Export log bundle",
+    "正在收集日志…（日志较多时要几秒）": "Collecting logs… (a few seconds for large logs)",
+    "日志包已导出": "Log bundle exported",
+    "打开所在文件夹": "Open containing folder",
+    "导出失败": "Export failed",
     "诊断文本在本机生成并已脱敏（路径与密钥已隐藏，不含机器名/IP）。\n"
     "可直接编辑，然后复制或保存发给开发者；不会自动上传任何内容。":
         "This report is generated locally and sanitized (paths & secrets hidden, "

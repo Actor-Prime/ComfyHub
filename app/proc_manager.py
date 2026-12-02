@@ -185,6 +185,14 @@ class ProcManager:
     def append_log(self, inst_id: str, line: str):
         self.log_buffer.append((inst_id, line))
         self._seq += 1
+        # 2026-12-02：同时落盘（logs/console_YYYYMMDD.log）。内存缓冲一退出就没了，
+        # 客户遇问题后重启软件再想导出日志就什么都拿不到 —— 见 app/console_log.py。
+        # 该函数内部全兜底，不会抛；日志路径上多一次 append 可忽略。
+        try:
+            from app import console_log
+            console_log.append(inst_id, line)
+        except Exception:
+            pass
 
     def tail(self, inst_id: str | None = None, last_n: int = 500):
         """取尾部日志；inst_id=None 取全部实例"""

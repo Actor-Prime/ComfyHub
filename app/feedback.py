@@ -160,6 +160,15 @@ def _strip_known_secrets(s: str) -> str:
     return s
 
 
+def sanitize(s: str) -> str:
+    """对外入口：路径脱敏 + 正则打码 + 配置里的真实密钥精确替换。
+
+    2026-12-02 由「导出日志包」（app/diag_export.py）使用 —— 那边要处理
+    几十个日志文件，统一走这一个函数，避免两套规则各漏一角。
+    """
+    return _strip_known_secrets(sanitize_text(s or ""))
+
+
 def _pyside_ver() -> str:
     try:
         import PySide6
