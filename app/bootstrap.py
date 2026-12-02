@@ -1460,17 +1460,42 @@ def install_torch(python_exe: str, variant: str, log=print,
 def install_comfyui_requirements(python_exe: str, comfyui_path: str, log=print,
                                  mirror: str = PYPI_MIRRORS["阿里云"],
                                  prog=None) -> bool:
+    """装 ComfyUI 本体依赖（requirements.txt）。
+
+    失败自动换源重试：按「所选源 → 其余 PYPI_MIRRORS」顺序逐个尝试、成功即停，
+    不再硬编码换清华 —— 2026-12 客户案例：清华源整包缺失
+    comfyui-workflow-templates-media-assets-02，换过去照样挂；且首源就是
+    清华时旧代码 alt == mirror 直接跳过重试。全部失败后按 pip 输出分类
+    提示：缺包（镜像未同步）≠ 网络问题，别再一律误报「网络中断」。
+    """
     req = os.path.join(comfyui_path, "requirements.txt")
-    if pip_install(python_exe, ["-r", req], mirror, log=log, prog=prog):
-        return True
-    # 失败（常见：SSL 中断/镜像抖动）→ 换清华源重试一次
-    alt = PYPI_MIRRORS.get("清华") or PYPI_MIRRORS.get("上交")
-    if alt and alt != mirror:
-        log(f"⚠️ 首次安装失败，自动换镜像重试：{alt}")
-        if pip_install(python_exe, ["-r", req], alt, log=log, prog=prog):
+    order = [mirror] + [u for u in PYPI_MIRRORS.values() if u != mirror]
+    missing_pkg = False          # 是否观察到「镜像缺包」特征
+    for i, url in enumerate(order):
+        if i:
+            log("⚠️ {}：{}".format(
+                "首次安装失败，自动换镜像重试" if i == 1
+                else "仍失败，继续换镜像重试", url))
+        # 收集本次 pip 输出，仅用于失败后的错误分类（日志行为不变）
+        seen: list = []
+
+        def _cap(line, _buf=seen):
+            _buf.append(str(line))
+            log(line)
+
+        if pip_install(python_exe, ["-r", req], url, log=_cap, prog=prog):
             return True
-    log("❌ 依赖安装失败：网络中断或镜像不可用。可更换 PyPI 镜像后重试，"
-        "或直接点「再次检测」重走本步。")
+        blob = "\n".join(seen)
+        # pip 缺包特征：整包 404 / 该版本不存在（网络故障不会出现这两句）
+        if ("No matching distribution" in blob
+                or "from versions: none" in blob):
+            missing_pkg = True
+    if missing_pkg:
+        log("❌ 依赖安装失败：PyPI 镜像未同步该依赖包（非网络问题，已试过全部"
+            "镜像）。可稍后重试，或直接点「再次检测」重走本步。")
+    else:
+        log("❌ 依赖安装失败：网络中断或镜像不可用。可更换 PyPI 镜像后重试，"
+            "或直接点「再次检测」重走本步。")
     return False
 
 

@@ -255,9 +255,12 @@ def scenario_edge_cases():
     win, wiz = new_wizard()
     s = detect(wiz, "F:////", wait=12)
     # 盘根下若扫到现成实例 → 添加模式（正确，验证失败时显示「仍要添加」）；
-    # 没扫到 → 补 ComfyUI（也正确）
+    # 没扫到 → 补 ComfyUI（也正确）。2026-12-02 修：验证文案在 full_text
+    # 第二行（state()["text"] 只取首行扫描摘要），且找到实例的合法终态
+    # 与 A1.3 同口径（完成/仍要添加/下一步：修复）
     _ok = (s["path"].rstrip("\\/").lower().endswith("comfyui")) or \
-          ("验证" in s["text"]) or (s["next_text"] == "仍要添加")
+          ("验证" in s["full_text"]) or \
+          (s["next_text"] in ("仍要添加", "完成", "下一步：修复"))
     record("E2.1 盘根行为合理（找到实例→添加 / 否则补 ComfyUI）", _ok, f"{s['path']} | {s['text'][:24]}")
     wiz.close(); win.close()
 
@@ -304,12 +307,23 @@ def scenario_edge_cases():
     detect(wiz, r"F://ComfyHub_testdata//ComfyUIH3", wait=10)
     cb = wiz.cb_python
     ok_all = True
+    n_real = 0
     for i in range(cb.count()):
+        ud = cb.itemData(i)
+        if ud == "__add__":
+            # 2026-12-02 修：「➕ 选择新增」哨兵项选中即弹 QFileDialog，
+            # offscreen 无人应答会死锁挂住整个矩阵（v0.8.05 引入，
+            # 新覆盖在 test_python_sources.py）。跳过，不遍历。
+            continue
+        n_real += 1
         cb.setCurrentIndex(i)
         pump(0.3)
-        if not wiz.ed_py_path.text().strip():
+        # 现行设计（2026-10-30 路径职责统一）：已有解释器项 → 路径框回填该
+        # 路径；共享项（ud=None）→ 留空=自动安装（占位符即展示）
+        if ud and wiz.ed_py_path.text().strip() != ud:
             ok_all = False
-    record("E7.1 每个选项都有解释器路径展示", ok_all, f"{cb.count()} 个选项")
+    record("E7.1 切换选项后路径展示正确（跳过➕哨兵，共享留空=自动）",
+           ok_all and n_real >= 1, f"{n_real} 个实选项/{cb.count()} 总项")
     wiz.close(); win.close()
 
     log("\n【E8】取消后重开，状态不残留")
