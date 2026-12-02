@@ -2,7 +2,7 @@
 """本地 LLM 组件（可选安装）：llama.cpp 推理服务器 + GGUF 模型。
 
 设计要点（2026-11-15 用户需求：作为可选插件，别占安装包体积）
-    · **不进安装包**：二进制 24 MB + 模型 0.4~1.1 GB 全部按需下载，默认不启用；
+    · **不进安装包**：二进制 24 MB + 模型（清单实算 ~1.8~30.7 GB）全部按需下载，默认不启用；
     · **二进制必须校验 sha256**——下载后要执行它，防篡改是硬要求；
     · 模型走 hf-mirror（国内直连），复用 bootstrap.download_multi 的断点续传；
     · **进程隔离**：llama-server 是独立子进程，崩了不拖主程序；退出时回收；
@@ -123,6 +123,9 @@ def pick_ngl(vendor: str = "", is_igpu: bool = False,
 #   · Qwen3-1.7B 创作向（1.1GB）：同上，且工具调用未实测
 #   · 全删。VL-2B 是功能超集（看图 + 工具 18/18），留着纯文本版只是白占 2.2GB。
 # 以后要加模型，必须同时满足「能看图」+「真实链路工具调用达标」，否则不进表。
+# 例外（2026-12-02 用户口径）：35B Q6 档经用户拍板**免实测直接入表**——依据是
+# F:\ComfyStudio\Q6_vs_Q8_REPORT.md（Q6 六组对比 0 败，读图 PASS、代码 10/10、
+# 电路 5/5，工具链路未单独跑）。体积/显存均按该报告与 hf-mirror 实测标注。
 MODELS = [
     {
         # 2026-11-15 用户需求：本地模型要能看截图报错 + 调工具
@@ -167,9 +170,71 @@ MODELS = [
                  "resolve/main/"
                  "Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf"],
     },
+    {
+        # 2026-12-02 用户需求：加 35B 的 Q6 档下载（免实测，见清单头注释例外）
+        # 依据 F:\ComfyStudio\Q6_vs_Q8_REPORT.md：Q6_K_P 六组对比 0 败于 Q8，
+        # 速度 36.4 tok/s（比 Q8 快 19%）、读图 PASS、代码 10/10、电路 5/5；
+        # Q8 已被报告判定「0 项可观测收益」删档，Q6 定稿为大杯档。
+        "id": "qwen3.6-35b-q6",
+        "name": "Qwen3.6-35B-Uncensored Q6（看图 + 无审查 · 大杯）",
+        "file": "Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf",
+        # hf-mirror X-Linked-Size 实测（2026-12-02），~30.65 GB
+        "size": 30649317504,
+        "vision": True,
+        "mmproj": {
+            "file": "mmproj-Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-f16.gguf",
+            "size": 899283072,   # ~858 MB（X-Linked-Size 实测）
+            "urls": ["https://hf-mirror.com/HauhauCS/"
+                     "Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive/"
+                     "resolve/main/"
+                     "mmproj-Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-f16.gguf"],
+        },
+        # 显存/内存标注（Q6_vs_Q8_REPORT §2 实测，12GB 卡 + 64GB 内存机器）：
+        #   · 专家分流（llama.cpp -cmoe，报告口径）：显存 ≈6.5 GB，权重驻内存
+        #   · ComfyHub 默认纯 CPU（-ngl 0）：显存 0，系统内存需 ≈32 GB
+        #   · Vulkan 全量卸载（-ngl 99）：需 31 GB+ 显存，普通卡装不下会回退
+        "note": "Q6_K_P 近无损大杯（对比 Q8：快 19%、省 10GB、实测 0 败）；"
+                "看图可用（读图实测 PASS），工具调用未单独实测（用户免测入表）。"
+                "显存约 6.5 GB（专家分流）；纯 CPU 跑不吃显存但需约 32 GB 内存，"
+                "建议 64 GB 内存机器使用",
+        "urls": ["https://hf-mirror.com/HauhauCS/"
+                 "Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive/"
+                 "resolve/main/"
+                 "Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf"],
+    },
 ]
 
 _BY_ID = {m["id"]: m for m in MODELS}
+
+
+def set_models(models: list) -> None:
+    """热替换模型清单（远程目录 local_llm_catalog 拉到新配置后调用）。
+
+    重绑模块级 MODELS / _BY_ID：函数内全局引用在调用时解析，换绑即全员生效
+    （get_model / model_size_range / orphans / UI 下拉都读模块属性）。
+    入参必须已过 local_llm_catalog.validate——本函数不做校验。
+    """
+    global MODELS, _BY_ID
+    MODELS = list(models)
+    _BY_ID = {m["id"]: m for m in MODELS}
+
+
+def model_size_range() -> tuple:
+    """清单里模型总下载量（权重 + mmproj）的 (最小, 最大)，字节。
+
+    UI 未安装态的「模型约 xx~xx GB」文案按它算——写死过一次
+    「0.4~1.1 GB」，加了 30 GB 的大杯后立刻过期（2026-12-02）。
+    """
+    totals = []
+    for m in MODELS:
+        t = int(m.get("size") or 0)
+        mm = m.get("mmproj") or {}
+        if mm.get("size"):
+            t += int(mm["size"])
+        totals.append(t)
+    if not totals:
+        return (0, 0)
+    return (min(totals), max(totals))
 
 
 # GitHub release 的国内加速代理（2026-11-19 用户反馈「组件下载一直 0M」）

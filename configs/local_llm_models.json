@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "updated": "2026-12-02",
+  "readme": "本地模型清单（git 权威源）。改本文件并推送后，客户端 12 小时内自动拉取；app/local_llm.py 的 MODELS 只是离线兜底，必须与本文件一致（tests/test_local_llm_catalog.py 有断言）。字段规则：id 全局唯一；size 用 hf-mirror X-Linked-Size 实测字节数（写错会导致下载按钮永久禁用）；urls 写 hf-mirror 直链（下载时按用户镜像端点改写）；vision=true 必须带 mmproj；note 是下拉悬停说明。",
+  "models": [
+    {
+      "id": "qwen3-vl-2b",
+      "name": "Qwen3-VL-2B（看图 + 工具）",
+      "file": "Qwen3-VL-2B-Instruct-Q4_K_M.gguf",
+      "size": 1107410624,
+      "vision": true,
+      "mmproj": {
+        "file": "mmproj-F16.gguf",
+        "size": 819395232,
+        "urls": [
+          "https://hf-mirror.com/unsloth/Qwen3-VL-2B-Instruct-GGUF/resolve/main/mmproj-F16.gguf"
+        ]
+      },
+      "note": "能看报错截图/界面，也支持工具调用（22 工具实测 18/18）；内存约 3 GB",
+      "urls": [
+        "https://hf-mirror.com/unsloth/Qwen3-VL-2B-Instruct-GGUF/resolve/main/Qwen3-VL-2B-Instruct-Q4_K_M.gguf"
+      ]
+    },
+    {
+      "id": "qwen3.5-4b-uncensored",
+      "name": "Qwen3.5-4B-Uncensored（看图 + 工具 + 无审查）",
+      "file": "Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf",
+      "size": 2707513696,
+      "vision": true,
+      "mmproj": {
+        "file": "mmproj-Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-BF16.gguf",
+        "size": 675568768,
+        "urls": [
+          "https://hf-mirror.com/HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive/resolve/main/mmproj-Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-BF16.gguf"
+        ]
+      },
+      "note": "HauhauCS Aggressive 去审查（0/465 拒绝），Qwen3.5 混合架构；识图 + 工具调用原生支持；内存约 3.5 GB，适合 8G 显存跟 H3 共存",
+      "urls": [
+        "https://hf-mirror.com/HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive/resolve/main/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf"
+      ]
+    },
+    {
+      "id": "qwen3.6-35b-q6",
+      "name": "Qwen3.6-35B-Uncensored Q6（看图 + 无审查 · 大杯）",
+      "file": "Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf",
+      "size": 30649317504,
+      "vision": true,
+      "mmproj": {
+        "file": "mmproj-Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-f16.gguf",
+        "size": 899283072,
+        "urls": [
+          "https://hf-mirror.com/HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive/resolve/main/mmproj-Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-f16.gguf"
+        ]
+      },
+      "note": "Q6_K_P 近无损大杯（对比 Q8：快 19%、省 10GB、实测 0 败）；看图可用（读图实测 PASS），工具调用未单独实测（用户免测入表）。显存约 6.5 GB（专家分流）；纯 CPU 跑不吃显存但需约 32 GB 内存，建议 64 GB 内存机器使用",
+      "urls": [
+        "https://hf-mirror.com/HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive/resolve/main/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf"
+      ]
+    }
+  ]
+}

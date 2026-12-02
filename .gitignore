@@ -54,6 +54,9 @@ temp/
 !tests/test_toolbench_ops.py
 !tests/test_toolbench_gen.py
 !tests/test_toolbench_ui.py
+# 本地模型清单动态化（git 权威源 configs/local_llm_models.json，2026-12-02）
+!tests/test_local_llm.py
+!tests/test_local_llm_catalog.py
 tests/_i18n_left.txt
 
 # 竞品黑盒分析产物（截图不入库，结论记 docs/COMPETITORS.md）

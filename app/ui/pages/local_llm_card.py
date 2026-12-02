@@ -4,13 +4,14 @@
 2026-11-15 用户需求：本地 LLM 做成「选装」，别占安装包体积、别默认吃性能。
 本卡片负责三件事：
     1) 组件安装（llama-server，24 MB，sha256 校验）
-    2) 模型下载（0.4~1.1 GB，hf-mirror 断点续传）
+    2) 模型下载（清单实算 ~1.8~30.7 GB，hf-mirror 断点续传）
     3) 启停服务，并把「本地模型」填进上面的 AI 服务商三项
 
 状态机不做显式枚举——每次 refresh() 按磁盘现状重算，避免状态不同步
 （图标/进度这类"先显示再刷新"的坑在 2026-11-08 踩过）。
 """
 import os
+import threading
 import time
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from app import local_llm
+from app import local_llm_catalog
 from app.i18n import T
 from app.ui import theme
 
@@ -158,6 +160,9 @@ class LocalLlmCard(QGroupBox):
     """本地模型（可选组件）"""
 
     sig_apply = Signal(str, str, str)     # provider_id, base_url, model_id
+    # git 清单后台拉取完成（True=清单有变化、下拉已需重建）。从 daemon 线程
+    # emit 是安全的：AutoConnection 跨线程自动走队列投递回 UI 线程。
+    sig_catalog = Signal(bool)
 
     def __init__(self, cfg: dict, parent=None):
         super().__init__(T("本地模型（可选组件）"), parent)
@@ -167,6 +172,8 @@ class LocalLlmCard(QGroupBox):
         self._mid_dl = ""
         self._probe = None                # 后台读 /props 的线程
         self._probe_tried = 0             # 连续失败上限，防死循环探测
+        self._dead = False                # shutdown 后置真：拦定时器/线程回投
+        self._cat_thread = None           # 清单拉取 daemon 线程
         self._pending = False             # 运行中改了模型选择、尚未重启生效
         self._dl_t0 = 0.0                 # 本次下载的起算时间（0 字节时给提示用）
         self._timer = QTimer(self)
@@ -226,20 +233,14 @@ class LocalLlmCard(QGroupBox):
         row2 = QHBoxLayout()
         row2.setSpacing(8)
         self.cb_model = QComboBox()
-        for m in local_llm.MODELS:
-            self.cb_model.addItem(T(m["name"]), m["id"])
-            i = self.cb_model.count() - 1
-            self.cb_model.setItemData(
-                i, "%s · %s" % (m["note"], _mb(local_llm.model_total(m["id"]))),
-                Qt.ToolTipRole)
+        # 先同步吃缓存（不联网、不卡构造）：上次拉到的 git 清单立即生效；
+        # 缓存缺失/损坏时 apply_cache 返回 False，保持内置清单不动。
+        try:
+            local_llm_catalog.apply_cache()
+        except Exception:
+            pass
         saved = str((cfg.get("settings") or {}).get("local_llm_model") or "")
-        idx = self.cb_model.findData(saved) if saved else -1
-        if idx < 0:
-            # 2026-11-16：清单变化后 saved 可能指向已移除的模型。以前一律回落到
-            # 列表第一项（还要再下 1.1 GB），现在优先选磁盘上已经有的那个。
-            idx = next((i for i in range(self.cb_model.count())
-                        if local_llm.has_model(self.cb_model.itemData(i))), 0)
-        self.cb_model.setCurrentIndex(idx)
+        self._fill_models(saved)
         self.cb_model.currentIndexChanged.connect(lambda *_: self.refresh())
         row2.addWidget(self.cb_model, 1)
         self.b_model = QPushButton(T("下载模型"))
@@ -275,6 +276,84 @@ class LocalLlmCard(QGroupBox):
         v.addWidget(self.lb_hint)
 
         self.refresh()
+
+        # ---- git 清单后台刷新（构造 6 秒后触发一次，不抢启动带宽）----
+        # 分工见 local_llm_catalog 模块头：构造时已同步吃缓存，这里只负责
+        # 「缓存过期/首次运行」时联网拉新；拉到且内容有变才重建下拉。
+        self._cat_timer = QTimer(self)
+        self._cat_timer.setSingleShot(True)
+        self._cat_timer.setInterval(6000)
+        self._cat_timer.timeout.connect(self._start_catalog_fetch)
+        self.sig_catalog.connect(self._on_catalog_done)
+        self._cat_timer.start()
+
+    # ------------------------------------------------------------ 清单热更新
+    def _fill_models(self, prefer: str = ""):
+        """按（可能刚热替换过的）local_llm.MODELS 重建模型下拉。
+
+        构造与「git 清单拉到新配置」共用同一段填充逻辑——两条路径的
+        回退规则必须一致，否则热更新后选中项行为会和首次启动不一样。
+        prefer：优先保留的选中 id（构造时是配置里存的，热更新时是当前项）；
+        它已不在清单里就回退到「磁盘上已下载的那个」，再回退第一项。
+        重建期间 blockSignals：逐项 addItem 会连发 currentIndexChanged，
+        每次都 refresh() 纯浪费且状态会闪。
+        """
+        self.cb_model.blockSignals(True)
+        self.cb_model.clear()
+        for m in local_llm.MODELS:
+            self.cb_model.addItem(T(m["name"]), m["id"])
+            i = self.cb_model.count() - 1
+            self.cb_model.setItemData(
+                i, "%s · %s" % (m["note"], _mb(local_llm.model_total(m["id"]))),
+                Qt.ToolTipRole)
+        idx = self.cb_model.findData(str(prefer or "")) if prefer else -1
+        if idx < 0:
+            # 清单变化后 prefer 可能指向已移除的模型。以前一律回落到列表
+            # 第一项（还要再下 1.1 GB），现在优先选磁盘上已经有的那个。
+            idx = next((i for i in range(self.cb_model.count())
+                        if local_llm.has_model(self.cb_model.itemData(i))), 0)
+        if self.cb_model.count():
+            self.cb_model.setCurrentIndex(
+                idx if 0 <= idx < self.cb_model.count() else 0)
+        self.cb_model.blockSignals(False)
+
+    def _start_catalog_fetch(self):
+        """daemon 线程拉 git 清单（多源轮换最坏 4 源×12s，绝不能占 UI 线程）。
+
+        load() 永不抛错永不返回空；apply() 内容没变返回 False——两种情况
+        都不需要动 UI。线程里只碰 local_llm / catalog 这些纯 Python 对象，
+        回 UI 线程靠 sig_catalog 队列投递。
+        """
+        if self._dead or self._cat_thread is not None:
+            return
+
+        def _go():
+            changed = False
+            try:
+                models, _meta = local_llm_catalog.load(log=lambda *_: None)
+                changed = local_llm_catalog.apply(models)
+            except Exception:
+                changed = False
+            if not self._dead:
+                try:
+                    self.sig_catalog.emit(bool(changed))
+                except RuntimeError:
+                    pass        # 卡片已被销毁，无人接收，丢弃即可
+
+        self._cat_thread = threading.Thread(
+            target=_go, daemon=True, name="llm-catalog")
+        self._cat_thread.start()
+
+    def _on_catalog_done(self, changed: bool):
+        self._cat_thread = None
+        if self._dead or not changed:
+            return
+        try:
+            keep = self.cb_model.currentData() or ""
+            self._fill_models(keep)     # 保留用户当前选中，没了按规则回退
+            self.refresh()
+        except RuntimeError:
+            pass        # 界面已销毁
 
     # ------------------------------------------------------------ 状态渲染
     def _render_loaded(self, running: bool):
@@ -367,8 +446,10 @@ class LocalLlmCard(QGroupBox):
 
         if not installed:
             self.lb_state.setText(T("未安装"))
-            self.lb_detail.setText("%s + 0.4~1.1 GB"
-                                   % _mb(local_llm.active_bin()["size"]))
+            _lo, _hi = local_llm.model_size_range()
+            self.lb_detail.setText("%s + %.1f~%.1f GB"
+                                   % (_mb(local_llm.active_bin()["size"]),
+                                      _lo / 1073741824.0, _hi / 1073741824.0))
             self.lb_hint.setText(_backend_hint())
         elif running:
             # 运行中优先展示运行态：否则「切到未下载的模型」会被下面的
@@ -547,11 +628,20 @@ class LocalLlmCard(QGroupBox):
 
     def shutdown(self):
         """页面销毁/程序退出：停服务、停线程、停定时器"""
+        self._dead = True                # 先立闸：拦掉清单线程的回投
         self._timer.stop()
+        cat_timer = getattr(self, "_cat_timer", None)
+        if cat_timer is not None:
+            cat_timer.stop()
         if self._worker is not None:
             self._worker.wait(2000)
             self._worker = None
         if self._probe is not None:
             self._probe.wait(3000)
             self._probe = None
+        # 清单线程是 daemon 且只做「拉 JSON + 换绑」，退出时最多再等 1s；
+        # 没等到也不强杀——它不碰 UI，进程退出会顺带收掉。
+        if self._cat_thread is not None:
+            self._cat_thread.join(1.0)
+            self._cat_thread = None
         local_llm.SERVER.stop()
