@@ -79,15 +79,21 @@ QToolTip {
     border: none;
     outline: none;
     font-size: 11px;
-    icon-size: 26px;
+    /* 2026-12-02：26 → 22。图标+文字两行需要 图标高 + 文字行高，而 QSS 里
+       margin/padding/border 还要再吃 26px；项高上限被 10 项×720 窗口锁死
+       在 62，26+15+26=67 放不下 → Qt 退化成「图标在左、文字在右」并省略成
+       「…」（客户看到的「UI 崩了」就是这一档）。压图标 + 收装饰才有余量。 */
+    icon-size: 22px;
 }
 #NavRail QListWidget::item {
     color: #7f8b9c;
-    padding: 7px 2px;
+    padding: 4px 2px;
     /* 2026-11-08 用户反馈「有些部分贴着，没留出空，显得很奇怪」：
        margin 3→5、列表 spacing 2→4，项与项之间从"看起来连成一条"变成
-       13px 的明确呼吸区，选中块也不会和邻居粘在一起 */
-    margin: 5px 7px;
+       13px 的明确呼吸区，选中块也不会和邻居粘在一起。
+       2026-12-02：垂直 5→2（水平留 7 不变）—— 与上面的 padding 一起把
+       装饰从 26px 压到 16px，让 62px 项高能塞下「图标+文字」两行。 */
+    margin: 2px 7px;
     border-radius: 10px;
     border: 1px solid transparent;
     text-align: center;
@@ -100,6 +106,18 @@ QToolTip {
     background: #1d2a3d;
     color: #6fa8ff;
     border: 1px solid #31507f;
+}
+/* 紧凑模式（2026-12-02 客户 150% 缩小小屏反馈「UI 还是崩了」）：
+   可用高度只有 ~540px 时项高被压到 50 上下，常规档的 图标 22 + 装饰 16
+   仍放不下两行，于是再压一档：图标 18、装饰 10，46px 项高也够。
+   触发条件见 MainWindow._fit_nav（算出的项高 < 56 即切 compact）。 */
+#NavRail QListWidget[compact="true"] {
+    icon-size: 18px;
+}
+#NavRail QListWidget[compact="true"]::item {
+    padding: 2px 2px;
+    margin: 2px 7px;
+    border-radius: 8px;
 }
 #NavRail QLabel#NavLogo {
     color: #4c8dff;

@@ -261,6 +261,10 @@ class MainWindow(QMainWindow):
         self.nav.setAcceptDrops(False)
         self.nav.setDropIndicatorShown(False)
         self.nav.setMovement(QListWidget.Static)
+        # 竖排导航永远不需要横向滚动（2026-12-02）：项宽 76 + QSS border 偶尔
+        # 撑出 2px 就会冒水平滚动条，吃掉 12px 高度 → 垂直方向反而溢出，形成
+        # 「横向溢出→纵向溢出」的连锁（客户小屏复现时 scrollMax 从 0 变 16）。
+        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         for icon, text in NAV_ITEMS:
             item = QListWidgetItem(f"{icon}\n{text}")
             # 2026-11-08：56 → 64，图标与文字留出呼吸感；宽度跟着侧栏走
@@ -1445,19 +1449,42 @@ class MainWindow(QMainWindow):
         背景：v0.8.42 新增第 10 项「工具台」后，10×62+9×4=656px 超过最小窗口
         （720 高）下的 ~600px 视口 → 最后一项「系统设置」只剩图标、文字被裁，
         侧栏还冒出滚动条（用户看到的「左边折叠」）。
-        上限 62（保留原留白手感），下限 52（图标 26 + 两字标签仍可读）；
-        连下限都塞不下（<640 高的极端小屏）才允许滚动兜底，不硬压到字糊。
+
+        第二版（150% 缩放小屏）：只压项高不够 —— QSS 装饰（margin+padding+
+        border）吃掉 26px，项高压到 52 时内容区只剩 26px = 图标本身，**整列
+        文字被挤没**；而且 62px 常态其实也已经在临界线以下（图标 26 + 文字行
+        15 + 装饰 26 = 67），Qt 会退化成「图标在左、文字在右」再把文字省略成
+        「…」——这才是客户说的「UI 还是崩了」。
+        第三版：QSS 装饰压到 16px、图标 22（紧凑档 18/10），62 与 50 两档都能
+        容下两行；这里只负责按可用高度在 46~62 之间取档。
+
+        量可用高度必须用 viewport()：nav.height() 含 QSS 边框内边距，实测差
+        12px，按它算会算多一项、照样溢出（第一版就栽在这，客户 548/536）。
+        垂直滚动条只吃宽度不吃高度，所以 viewport 高度是稳定的。
         """
         nav = getattr(self, "nav", None)
         if nav is None or nav.count() == 0:
             return
         n = nav.count()
-        avail = nav.height()            # 与是否出滚动条无关，比 viewport 稳
+        avail = nav.viewport().height()
         spacing = nav.spacing()
         if avail <= 0:
             return
-        h = (avail - spacing * (n - 1)) // n
-        h = max(52, min(62, int(h)))
+        # QListView 的 IconMode 布局把 spacing 也算进首尾（实测总高 =
+        # n×项高 + n×spacing，不是 (n-1)），按 (n-1) 算会多塞 1 个 spacing
+        # → 客户小屏上 scrollMax 从 0 变 4，滚动条照样冒出来。
+        h = (avail - spacing * n) // n
+        compact = h < 56
+        if compact != getattr(self, "_nav_compact", None):
+            self._nav_compact = compact
+            nav.setProperty("compact", "true" if compact else "false")
+            # 属性选择器必须 unpolish/polish 才重算 QSS（icon-size/padding 都在
+            # QSS 里，不重算的话紧凑档样式不会生效）
+            nav.style().unpolish(nav)
+            nav.style().polish(nav)
+            nav.update()
+        lo, hi = (46, 55) if compact else (56, 62)
+        h = max(lo, min(hi, int(h)))
         if getattr(self, "_nav_h", None) == h:
             return                      # 高度没变不重设（避免布局抖动）
         self._nav_h = h
@@ -1469,6 +1496,18 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
         layout_grips(self)
+        self._fit_nav()
+        # resizeEvent 里读到的 viewport 还是旧几何（Qt 的布局尚未跑），算出的
+        # 项高会偏大一项 → 溢出 → 冒滚动条。等这一轮布局落定再复算一次。
+        # 拖动窗口时 resizeEvent 高频触发，用标志合并成一次排队。
+        if not getattr(self, "_fit_q", False):
+            self._fit_q = True
+            QTimer.singleShot(0, self._fit_nav_deferred)
+
+    def _fit_nav_deferred(self):
+        """布局落定后的复算：几何已稳定，viewport 高度才是真实可用高度。"""
+        self._fit_q = False
+        self._nav_h = None              # 绕过高缓存，按新几何重算
         self._fit_nav()
 
     def changeEvent(self, ev):
