@@ -247,9 +247,15 @@ class ComponentCard(QFrame):
 
 
 class ComponentBar(QFrame):
-    """模型页顶部的组件区容器（目前只有 H3 一个包，按列表渲染方便以后加）"""
+    """模型页顶部的组件区容器（目前只有 H3 一个包，按列表渲染方便以后加）
 
-    def __init__(self, inst_provider, parent=None):
+    2026-12-03 客户反馈：「刚装完打开模型库，顶部一张 28.2GB 的下载卡，
+    以为软件有问题」。组件包纯选装 → 默认不显示（visible_by_default=False），
+    模型库标题行的「选装组件」按钮 / 设置页勾选才让它出现。
+    """
+
+    def __init__(self, inst_provider, parent=None,
+                 visible_by_default: bool = True):
         super().__init__(parent)
         self.setObjectName("CompBar")
         v = QVBoxLayout(self)
@@ -260,7 +266,14 @@ class ComponentBar(QFrame):
             c = ComponentCard(p["id"], inst_provider, self)
             v.addWidget(c)
             self.cards.append(c)
+        # 显隐放在卡片建好之后：卡片构造要读磁盘算「还需下多少」，隐藏与否
+        # 都不能省掉这一步（用户一点开就得看到正确状态）
+        self.setVisible(bool(visible_by_default))
 
     def refresh(self):
+        # 隐藏时直接返回：refresh 会去扫模型目录（几万文件），用户看不到
+        # 却没少花时间，窗口一卡就以为软件坏了（2026-12-03）
+        if not self.isVisible():
+            return
         for c in self.cards:
             c.refresh()

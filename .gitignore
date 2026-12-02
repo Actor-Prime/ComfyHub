@@ -117,3 +117,6 @@ tools/.PKGINFO
 
 # 下载暂停/取消 + 刷新按钮图标（0.8.46）
 !tests/test_llm_download_ctl.py
+
+# 选装组件包默认隐藏（2026-12-03 客户反馈「刚装就跳出 28.2GB 下载卡」）
+!tests/test_comp_bar_visibility.py

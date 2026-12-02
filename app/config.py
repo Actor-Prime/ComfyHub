@@ -227,6 +227,11 @@ _SETTINGS_DEFAULTS = {
     # 运行期由主窗写入（UI 不编辑，不进 _collect_settings，先例 remote_output_dir）
     "gpu_monitor_enabled": False,
     "gpu_monitor_screen": "",
+    # 选装组件包（2026-12-03 客户反馈）：0.8.45 客户刚装完打开「模型库」就看到顶部
+    # 一张 28.2GB 的「MiniMax H3 W4A8」大卡片，以为是软件出问题/被塞了广告。
+    # 该包纯选装、普通出图完全不需要 → 默认关（不常显），想用的人从模型库标题行
+    # 的「选装组件」切换按钮临时打开，或在设置页勾选让它常显。
+    "show_comp_packs": False,
 }
 _SETTINGS_CLAMPS = {"remote_cleanup_days": (30, 1, 365),
                     "remote_cleanup_max_gb": (10, 1, 500)}
@@ -267,6 +272,11 @@ def _sanitize_settings(cfg: dict) -> bool:
     scr = st.get("gpu_monitor_screen")
     if not isinstance(scr, str):
         st["gpu_monitor_screen"] = "" if scr is None else str(scr)
+        changed = True
+    # 模型库选装组件包常显（2026-12-03 客户反馈）：bool 必须走 _as_bool，
+    # 手改配置里的 "false" 不能变 True（同 gpu_monitor_enabled 的处理）
+    if not isinstance(st.get("show_comp_packs"), bool):
+        st["show_comp_packs"] = _as_bool(st.get("show_comp_packs"))
         changed = True
     return changed
 

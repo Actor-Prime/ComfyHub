@@ -1331,6 +1331,15 @@ EN_DICT = {
     # ---- 本地模型（可选组件，2026-11-15）----
     "本地模型（可选组件）": "Local model (optional component)",
     # ---- 组件包卡片（2026-11-15）----
+    # 2026-12-03 客户反馈：组件包改为默认不常显，模型库标题行给切换入口
+    "选装组件": "Optional packs",
+    "MiniMax H3 低显存文生视频模型包（约 28.2 GB，选装；不装不影响正常出图）":
+        "MiniMax H3 low-VRAM video pack (~28.2 GB, optional; not required for "
+        "normal generation)",
+    "模型库顶部常显选装组件包（MiniMax H3 视频，28.2 GB）":
+        "Always show optional pack bar at the top of Models "
+        "(MiniMax H3 video, 28.2 GB)",
+    "模型库选装组件包": "Optional pack bar in Models",
     "MiniMax H3 · W4A8 低显存文生视频":
         "MiniMax H3 · W4A8 low-VRAM text-to-video",
     "12GB 显存可跑，1344×768 一条约 150 秒（带音轨）。"
