@@ -61,6 +61,8 @@ temp/
 !tests/test_pip_progress.py
 # 镜像兜底遍历（2026-12 客户安装失败：清华缺 media-assets-02 整包）
 !tests/test_mirror_fallback.py
+# 导航栏高度自适应（2026-12 客户反馈「左边又折叠」：第10项被裁+滚动条）
+!tests/test_nav_fit.py
 tests/_i18n_left.txt
 
 # 竞品黑盒分析产物（截图不入库，结论记 docs/COMPETITORS.md）

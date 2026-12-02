@@ -162,8 +162,9 @@ class MainWindow(QMainWindow):
         #     142px，控件不会被压到 min 300、下拉框也不会顶到卡片边。
         #     取 1280 而不是 1320/1360：1280 是 720p 屏的满宽，任何常见屏都放得下，
         #     再大会在某些笔记本上顶出屏幕右边。
-        #   · 高 720 —— 实测导航 9 项共 558px、viewport 600 刚好放得下不出滚动条；
-        #     再高会顶出 1366×768 笔记本的可用高度（扣任务栏约 728）。
+        #   · 高 720 —— 导航项高由 _fit_nav() 按可用高度自适应（10 项在 720 高
+        #     下自动收到 ~56px，不出滚动条）；再高会顶出 1366×768 笔记本的可用
+        #     高度（扣任务栏约 728）。
         #   · 屏幕本身不够大时（小屏/高分屏缩放）自动降下限，绝不让窗口顶出屏幕。
         _mw, _mh = 1280, 720
         try:
@@ -278,6 +279,8 @@ class MainWindow(QMainWindow):
         self.lb_ver.setAlignment(Qt.AlignCenter)
         sv.addWidget(self.lb_ver)
         root.addWidget(side)
+        # 首帧布局落定后再按实际可用高度拟合项高（2026-12-02）
+        QTimer.singleShot(0, self._fit_nav)
 
         # ---------- 右：自绘标题栏 + 内容（2026-11-14 第 3 版）----------
         # 顶栏布局保持旧形态（页面标题 | 实例切换 | ＋添加 ComfyUI），只是：
@@ -1435,9 +1438,38 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    # ---------------- 导航项高度自适应（2026-12-02 客户反馈「左边又折叠了」）----------------
+    def _fit_nav(self):
+        """按导航区实际可用高度拟合项高：项数×项高+间距必须塞进 nav 视口。
+
+        背景：v0.8.42 新增第 10 项「工具台」后，10×62+9×4=656px 超过最小窗口
+        （720 高）下的 ~600px 视口 → 最后一项「系统设置」只剩图标、文字被裁，
+        侧栏还冒出滚动条（用户看到的「左边折叠」）。
+        上限 62（保留原留白手感），下限 52（图标 26 + 两字标签仍可读）；
+        连下限都塞不下（<640 高的极端小屏）才允许滚动兜底，不硬压到字糊。
+        """
+        nav = getattr(self, "nav", None)
+        if nav is None or nav.count() == 0:
+            return
+        n = nav.count()
+        avail = nav.height()            # 与是否出滚动条无关，比 viewport 稳
+        spacing = nav.spacing()
+        if avail <= 0:
+            return
+        h = (avail - spacing * (n - 1)) // n
+        h = max(52, min(62, int(h)))
+        if getattr(self, "_nav_h", None) == h:
+            return                      # 高度没变不重设（避免布局抖动）
+        self._nav_h = h
+        for i in range(n):
+            it = nav.item(i)
+            if it.sizeHint().height() != h:
+                it.setSizeHint(QSize(76, h))
+
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
         layout_grips(self)
+        self._fit_nav()
 
     def changeEvent(self, ev):
         super().changeEvent(ev)
