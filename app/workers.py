@@ -477,17 +477,18 @@ class ToolbenchGenerateWorker(QThread):
     sig_log = Signal(str)
     sig_done = Signal(dict)
 
-    def __init__(self, settings, desc: str, inst=None, parent=None):
+    def __init__(self, settings, desc: str, inst=None, parent=None, wf=None):
         super().__init__(parent)
         self.settings = dict(settings or {})
         self.desc = str(desc or "")
         self.inst = inst
+        self.wf = wf            # 绑定的工作流上下文（toolbench_gen.workflow_context）
 
     def run(self):
         from app import toolbench_gen as gen
         try:
             res = gen.generate(self.settings, self.desc, self.inst,
-                               log=self.sig_log.emit)
+                               log=self.sig_log.emit, wf=self.wf)
         except Exception as e:          # noqa: BLE001 - 后台线程不能死
             res = {"ok": False, "msg": str(e)[:300], "bench": {},
                    "warnings": [], "raw_path": "", "problems": []}

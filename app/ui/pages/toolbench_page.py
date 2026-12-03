@@ -183,10 +183,35 @@ class ToolbenchPage(QWidget):
                      + str(bench.get("dir") or bid))
         v.addWidget(meta)
 
+        # 行 4：绑定的工作流（生成时带了才显示）。
+        # 缺模型用警示色直接标在卡片上——「工具台能开但出不了图」是最费解的故障，
+        # 不要等用户点开网页看着红灯猜。
+        wf = bench.get("workflow") or {}
+        lack = []
+        if isinstance(wf, dict) and (wf.get("name") or wf.get("title")):
+            lack = [str(x) for x in (wf.get("missing") or [])]
+            wfname = str(wf.get("title") or wf.get("name") or "")
+            txt = T("工作流") + " " + wfname
+            if lack:
+                txt += " · " + T("缺 %d 个模型") % len(lack)
+            lb_wf = QLabel(txt)
+            lb_wf.setObjectName("TbMeta")
+            if lack:
+                lb_wf.setStyleSheet("color:#e8a33d;")
+                lb_wf.setToolTip("\n".join(
+                    "%s → models/%s" % (x["file"], x.get("dir") or "?")
+                    for x in (wf.get("requires") or []) if not x.get("ok", True)
+                ) or "、".join(lack))
+            else:
+                lb_wf.setToolTip(wfname)
+            v.addWidget(lb_wf)
+        else:
+            lb_wf = None
+
         self._cards[bid] = {
             "root": card, "dot": dot, "name": name, "status": status,
-            "desc": desc, "meta": meta, "start": b_start, "web": b_web,
-            "dir": b_dir, "log": b_log, "del": b_del,
+            "desc": desc, "meta": meta, "wf": lb_wf, "start": b_start,
+            "web": b_web, "dir": b_dir, "log": b_log, "del": b_del,
         }
         return card
 
@@ -256,11 +281,49 @@ class ToolbenchPage(QWidget):
         else:
             self._start(bench)
 
+    def _missing_now(self, bench: dict) -> list:
+        """实时比对工作流所需模型（模型可能后来补上了，注册表里的快照会过期）"""
+        wf = bench.get("workflow") or {}
+        req = [r for r in (wf.get("requires") or [])
+               if isinstance(r, dict) and r.get("file")]
+        if not req:
+            return []
+        inst_id = str(bench.get("depends_inst") or "")
+        inst = {}
+        for i in (self.cfg.get("instances") or []):
+            if isinstance(i, dict) and str(i.get("id") or "") == inst_id:
+                inst = i
+                break
+        cp = str(inst.get("comfyui_path") or "")
+        if not cp:
+            return []                   # 查不了就不误报（宁可不提示也别吓人）
+        try:
+            from app import workflow_lib as wl
+            have = wl.installed_models(cp)
+        except Exception:               # noqa: BLE001
+            return []
+        return [r for r in req if str(r["file"]).lower() not in have]
+
     def _start(self, bench: dict):
         """启动四步全在 worker 线程（ToolbenchStartWorker → ops.start）"""
         bid = str(bench.get("id") or "")
         if not bid or bid in self._starting:
             return
+        # 缺模型不拦启动（页面能打开、能看参数），但必须当场说清，别让人
+        # 对着「出图失败」猜是软件坏了
+        miss = self._missing_now(bench)
+        if miss:
+            names = "、".join(str(m.get("file")) for m in miss[:3])
+            show_toast(self.window(),
+                       T("缺 %d 个模型：%s（工具台能打开，但出不了图）")
+                       % (len(miss), names), "info")
+            wf = dict((bench.get("workflow") or {}))
+            wf["missing"] = [m.get("file") for m in miss]
+            try:
+                reg.update(bid, workflow=wf)    # 把过期快照改准，卡片同步刷新
+            except Exception:                   # noqa: BLE001
+                pass
+            bench = reg.get(bid) or bench
         w0 = getattr(self, "_w_start", None)
         if w0 is not None and hasattr(w0, "isRunning") and w0.isRunning():
             # 同一时刻只跑一个启动（端口顺延/探活都是全局资源，别并发互踩）

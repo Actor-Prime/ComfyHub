@@ -392,8 +392,9 @@ check("10g 进度区只读", dlg.ed_log.isReadOnly())
 # 空描述 → 行内提示，不起 worker
 dlg._start()
 pump(0.3)
-check("10h 空描述提示",
-      "请先填写一句话描述" in dlg.ed_log.toPlainText(),
+check("10h 空描述提示（0.8.47 起先选工作流）",
+      "工作流" in dlg.ed_log.toPlainText()
+      and "描述" in dlg.ed_log.toPlainText(),
       dlg.ed_log.toPlainText()[-60:])
 check("10i 空描述不起 worker", dlg._worker is None, str(dlg._worker))
 
@@ -430,9 +431,10 @@ class _FakeGenWorker(QObject):
               "warnings": ["警告甲"], "raw_path": "", "problems": [],
               "msg": ""}
 
-    def __init__(self, settings, desc, inst=None, parent=None):
+    def __init__(self, settings, desc, inst=None, parent=None, wf=None):
         super().__init__(parent)
         self.desc = desc
+        self.wf = wf                # 0.8.47：绑定工作流（可空）
 
     def start(self):
         self.sig_log.emit("生成日志行")

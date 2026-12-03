@@ -109,17 +109,138 @@ GET  /api/versions → {versions:[]}
 直接 compile 通过。"""
 
 
-def build_system_prompt() -> str:
-    """system prompt（手册 §2/§7/§10.1/§11 要点内嵌，常量见 _SYSTEM_PROMPT）"""
+def build_system_prompt(tpl: "dict | None" = None) -> str:
+    """system prompt（手册 §2/§7/§10.1/§11 要点内嵌，常量见 _SYSTEM_PROMPT）
+
+    0.8.47 起支持「绑定工作流」：给了 tpl 就再追加一段硬约束，把生成从
+    「AI 自己编一张图」改成「AI 只写操作台，节点图照抄现成工作流」。
+    """
+    if tpl:
+        return _SYSTEM_PROMPT + "\n\n" + _WF_RULES
     return _SYSTEM_PROMPT
 
 
-def build_user(desc: str, port: int, inst: "dict | None" = None) -> str:
-    """user prompt = 一句话描述 + 建议端口 + 依赖实例信息（可选）"""
-    lines = ["请为下面这个需求生成完整工具台代码：",
-             str(desc or "").strip() or "（未填写描述）",
-             "",
-             "建议端口：%d（config.json 的 port 用这个值）" % int(port)]
+# ---------------------------------------------------------------------------
+# 绑定工作流：解决问题「工作台基于工作流，工作流依赖模型，模型缺失怎么办」
+#
+# 老流程只看一句描述，AI 会自己臆想节点和模型名 —— 生成出来的工具台
+# 在真机上必然跑不起来（模型不存在 / 节点参数对不上），这是最贵的失败。
+# 新流程：用户先挑一份已经能跑的工作流，把它当**事实**喂给 AI，
+# 再把模型缺失情况原样带进 config.json，界面负责提示「缺哪个、放哪」。
+# ---------------------------------------------------------------------------
+_WF_RULES = """\
+【本次绑定工作流（优先级高于上面所有通则，冲突时以此为准）】
+用户已经选定一份在 ComfyUI 里跑通过的工作流，工具台必须复用它，
+**禁止**另造一张图、**禁止**臆想节点或模型：
+1. 适配层只按「工作流结构」里列出的节点拼 API 图：class_type 与连线关系
+   照抄，节点 id 可以重排（按上游→下游顺序编号即可）。
+2. 只允许替换槽位里的值（提示词、宽高、种子、步数、引导强度、批量）。
+   槽位没列出来的参数一律写死成工作流里的原值，不要新增可调项。
+3. 模型文件名**只能**用「实例已就位」清单里的名字；清单里没有的，
+   原样保留工作流里的文件名，不许替换成"看起来差不多"的模型。
+4. config.json 必须包含：
+   "workflow": {"name": "工作流名",
+                "requires": [{"file": "xxx.safetensors", "dir": "checkpoints"}]}
+   缺模型的条目也要写进去（界面靠它提示用户去补）。
+5. /api/status 必须能报「模型是否齐全」：返回 model:{ok, name, missing:[文件名]}
+   —— 缺模型时前端要能直接说清缺哪几个文件、该放到 models/哪个子目录。
+6. 前端仍然不许出现节点名/类名：只出现「提示词、画幅、种子、步数」这类
+   用户能懂的词；缺模型的提示写成「缺 1 个模型：xxx（放到 models/checkpoints）」。
+"""
+
+
+def workflow_context(tpl: dict, inst: "dict | None" = None) -> dict:
+    """工作流 → 给 AI 的硬上下文 + 给界面的缺失清单（纯函数，可直测）
+
+    tpl 来自 workflow_lib.describe()，inst 用于判断模型是否已安装
+    （inst 没有 comfyui_path 时无法判断，一律标 unknown，不谎报"缺"）。
+    """
+    tpl = tpl if isinstance(tpl, dict) else {}
+    models = tpl.get("models") or {}
+    requires = []
+    can_check = False
+    installed = {}
+    try:
+        path = str((inst or {}).get("comfyui_path") or "")
+        if path and os.path.isdir(path):
+            from app import workflow_lib as wl
+            installed = wl.installed_models(path)
+            can_check = True
+    except Exception:                   # noqa: BLE001 - 判不了就当未知
+        can_check = False
+    for kind, files in models.items():
+        for f in files:
+            ok = (f.lower() in installed) if can_check else None
+            requires.append({"file": f, "dir": kind, "ok": ok})
+    missing = [r for r in requires if r["ok"] is False]
+    slots = []
+    for s in (tpl.get("slots") or [])[:24]:
+        slots.append({"role": s.get("role") or s.get("field") or "",
+                      "class_type": s.get("class_type") or "",
+                      "value": str(s.get("value"))[:120]})
+    ctx = {
+        "name": str(tpl.get("name") or ""),
+        "title": str(tpl.get("title") or tpl.get("name") or ""),
+        "path": str(tpl.get("path") or ""),
+        "node_count": int(tpl.get("node_count") or 0),
+        "class_types": list(tpl.get("class_types") or []),
+        "models": models,
+        "requires": requires,
+        "missing": missing,
+        "checked": can_check,
+        "slots": slots,
+        "tags": list(tpl.get("tags") or []),
+    }
+    ctx["text"] = _wf_text(ctx)
+    return ctx
+
+
+def _wf_text(ctx: dict) -> str:
+    """把工作流上下文化成给模型看的紧凑文本（不塞整份 JSON）"""
+    lines = ["工作流：%s（%d 个节点）"
+             % (ctx.get("title") or ctx.get("name"), ctx.get("node_count") or 0)]
+    if ctx.get("tags"):
+        lines.append("用途标签：" + "、".join(ctx["tags"][:6]))
+    ct = ctx.get("class_types") or []
+    if ct:
+        lines.append("节点构成（按出现顺序）：" + " → ".join(ct[:24])
+                     + (" …" if len(ct) > 24 else ""))
+    req = ctx.get("requires") or []
+    if req:
+        good = [r for r in req if r.get("ok") is True]
+        lack = [r for r in req if r.get("ok") is False]
+        unknown = [r for r in req if r.get("ok") is None]
+        if good:
+            lines.append("实例已就位："
+                         + "、".join("%s（%s）" % (r["file"], r["dir"])
+                                     for r in good))
+        if lack:
+            lines.append("实例里缺这些模型（原样保留，不要替换）："
+                         + "、".join("%s（放到 models/%s）" % (r["file"], r["dir"])
+                                     for r in lack))
+        if unknown:
+            lines.append("模型清单未核对（没拿到实例目录，原样保留）："
+                         + "、".join(r["file"] for r in unknown))
+    if ctx.get("slots"):
+        lines.append("可替换槽位：")
+        for s in ctx["slots"]:
+            lines.append("  - %s（%s）：当前值 %s"
+                         % (s.get("role") or "参数", s.get("class_type") or "",
+                            s.get("value") or "空"))
+    return "\n".join(lines)
+
+
+def build_user(desc: str, port: int, inst: "dict | None" = None,
+               wf: "dict | None" = None) -> str:
+    """user prompt = 工作流事实（可选）+ 一句话描述 + 建议端口 + 依赖实例信息"""
+    lines = []
+    if wf:
+        lines += ["请基于下面这份**已经能跑通的工作流**生成工具台：",
+                  wf.get("text") or "", ""]
+    lines += ["需求描述（要在这个工作流上做什么样的操作台）：",
+              str(desc or "").strip() or "（未填写描述）",
+              "",
+              "建议端口：%d（config.json 的 port 用这个值）" % int(port)]
     if inst:
         name = str(inst.get("name") or inst.get("id") or "未命名实例")
         url = ""
@@ -141,7 +262,7 @@ def build_user(desc: str, port: int, inst: "dict | None" = None) -> str:
 # ============================ AI 调用 + 五级解析 ============================
 
 def ask(settings: dict, desc: str, port: int, log=print,
-        inst: "dict | None" = None) -> dict:
+        inst: "dict | None" = None, wf: "dict | None" = None) -> dict:
     """调 AI 一次并解析出 files。
 
     返回 {ok, name, desc, files, msg, raw, raw_path}：
@@ -155,7 +276,7 @@ def ask(settings: dict, desc: str, port: int, log=print,
                 "msg": "AI 未开启：请先到「设置 → AI」开启 AI 助手并配置"
                        "接口地址与密钥，再回来生成",
                 "raw": "", "raw_path": ""}
-    user = build_user(desc, port, inst)
+    user = build_user(desc, port, inst, wf)
     log("正在调用 AI 生成工具台代码…")
     try:
         from app import ai_models
@@ -166,7 +287,7 @@ def ask(settings: dict, desc: str, port: int, log=print,
         raw = ai_assist._post_chat(
             st["ai_base_url"], st["ai_api_key"],
             str(st.get("ai_model") or "deepseek-chat"),
-            build_system_prompt(), user,
+            build_system_prompt(wf), user,
             timeout=_ASK_TIMEOUT, max_tokens=_ASK_MAX_TOKENS, extra=extra)
     except Exception as e:              # noqa: BLE001 - 人话化后交回 UI
         try:
@@ -379,23 +500,38 @@ def _pick_port() -> int:
 # ============================ 一站式 generate ============================
 
 def generate(settings: dict, desc: str, inst: "dict | None" = None,
-             log=print) -> dict:
+             log=print, wf: "dict | None" = None) -> dict:
     """一站式：AI 检查 → ask → staging 校验 → 原子改名 → 入册。
+
+    wf = workflow_context() 的结果（绑定工作流）；给了就按「照抄节点图」生成，
+    不给则退化回「凭空生成」（保留老路径，但界面会提示不推荐）。
 
     返回 {ok, msg, bench, warnings, raw_path, problems}：
       · ok=False 时 msg 为人话原因；raw_path 非空 → 原始输出已留档；
       · 全流程任何失败都不留目录/注册项（staging 删除、已移入的目录反删）。
     """
+    wf = wf if isinstance(wf, dict) and wf.get("name") else None
     desc = str(desc or "").strip()
     if not ai_assist.enabled(settings or {}):
         return {"ok": False, "msg": "AI 未开启：请先到「设置 → AI」开启 "
                                     "AI 助手并配置接口，再回来生成",
                 "bench": {}, "warnings": [], "raw_path": "", "problems": []}
-    if not desc:
-        return {"ok": False, "msg": "请先填写一句话描述",
+    if not desc and not wf:
+        return {"ok": False, "msg": "请先选择工作流，或填写一句话描述",
                 "bench": {}, "warnings": [], "raw_path": "", "problems": []}
+    if wf and not desc:
+        desc = "按这份工作流做一个干净的操作台：左侧填提示词与主要参数，右侧出图，底部留历史。"
+    if wf:
+        log("已绑定工作流：%s（%d 个节点 / %d 个模型）"
+            % (wf.get("title") or wf.get("name"), wf.get("node_count") or 0,
+               len(wf.get("requires") or [])))
+        lack = wf.get("missing") or []
+        if lack:
+            log("提示：实例里缺 %d 个模型（%s），工具台仍会生成，"
+                "界面会提示把文件放到哪个目录"
+                % (len(lack), "、".join(x["file"] for x in lack[:4])))
     port = _pick_port()
-    asked = ask(settings, desc, port, log=log, inst=inst)
+    asked = ask(settings, desc, port, log=log, inst=inst, wf=wf)
     if not asked["ok"]:
         return {"ok": False, "msg": asked["msg"], "bench": {},
                 "warnings": [], "raw_path": asked.get("raw_path", ""),
@@ -431,7 +567,13 @@ def generate(settings: dict, desc: str, inst: "dict | None" = None,
              "dir": bid, "source": "generated", "port": int(port),
              "depends_inst": str((inst or {}).get("id") or ""),
              "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-             "pid": 0, "status": "stopped"}
+             "pid": 0, "status": "stopped",
+             "workflow": {"name": wf.get("name") or "",
+                          "title": wf.get("title") or "",
+                          "path": wf.get("path") or "",
+                          "requires": list(wf.get("requires") or []),
+                          "missing": [x["file"] for x in (wf.get("missing") or [])]}
+             if wf else {}}
     try:
         reg.add(bench)
     except Exception as e:              # noqa: BLE001 - 反删目录回滚

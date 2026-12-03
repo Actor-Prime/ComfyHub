@@ -135,3 +135,6 @@ tools/.PKGINFO
 
 # pip 自己下载时的进度条（2026-12-03 客户反馈「安装组件没有进度条」）
 !tests/test_pip_torch_progress.py
+
+# 生成工具台改为「先选工作流」+ 模型缺失提示（2026-12-03）
+!tests/test_toolbench_wf.py

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel,
                                QLineEdit, QPlainTextEdit, QPushButton,
@@ -41,6 +41,8 @@ class ToolbenchGenDialog(QDialog):
         self._worker: object | None = None      # swap_worker 坟场（同插件页）
         self._raw_path = ""                     # 最近一次失败的原始输出路径
         self._result: dict | None = None        # 成功结果（关窗时 emit）
+        self._wf_map: dict = {}                 # 下拉文案 -> 工作流模板（describe 结果）
+        self._wf_ctx: dict | None = None        # 选中工作流的上下文（含缺失模型）
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 12, 16, 12)
@@ -69,8 +71,27 @@ class ToolbenchGenDialog(QDialog):
         self.cb_inst.setProperty("i18n_items", items)   # apply_language 重放
         if not insts:
             self.cb_inst.setVisible(False)
+        else:
+            # 生成工具台必须有实例（工作流在实例目录里）→ 默认选第一个实例，
+            # 别默认停在「不依赖」：那样下拉会空成「还没有工作流」误导用户
+            self.cb_inst.setCurrentIndex(1)
         row2.addWidget(self.cb_inst, 1)
         root.addLayout(row2)
+
+        # ---- 工作流：生成的事实来源（节点图 + 模型清单都从这里来） ----
+        row3 = QHBoxLayout()
+        row3.addWidget(QLabel(T("工作流")), 0)
+        self.cb_wf = QComboBox()
+        self.cb_wf.setMinimumWidth(300)
+        row3.addWidget(self.cb_wf, 1)
+        self.b_wf_reload = QPushButton(T("刷新"))
+        self.b_wf_reload.clicked.connect(self._reload_workflows)
+        row3.addWidget(self.b_wf_reload, 0)
+        root.addLayout(row3)
+
+        self.lb_wf = QLabel("")
+        self.lb_wf.setWordWrap(True)
+        root.addWidget(self.lb_wf, 0)
 
         self.lb_progress = QLabel(T("进度"))
         root.addWidget(self.lb_progress, 0)
@@ -96,17 +117,108 @@ class ToolbenchGenDialog(QDialog):
         rowb.addWidget(self.b_cancel, 0)
         root.addLayout(rowb)
 
+        self.cb_inst.currentIndexChanged.connect(
+            lambda _i: self._reload_workflows())
+        self.cb_wf.currentIndexChanged.connect(self._on_wf_changed)
+        # 扫描放到事件循环第一拍：读全部工作流要 0.1~0.5s，别卡住开窗
+        QTimer.singleShot(0, self._reload_workflows)
+
+    # ------------------------------------------------------------ 工作流
+    def _current_inst(self):
+        """当前选中的实例（「不依赖」→ None）"""
+        if not self.cb_inst.isVisible():
+            return None
+        return self._inst_map.get(self.cb_inst.currentText())
+
+    def _reload_workflows(self) -> None:
+        """扫描实例里的工作流（本地 + 官方模板），填下拉并刷新缺失提示。
+
+        工作流是生成的**事实来源**：节点图与模型清单都照它来，AI 不再臆想。
+        """
+        inst = self._current_inst()
+        tpls = []
+        if inst and str(inst.get("comfyui_path") or ""):
+            path = str(inst.get("comfyui_path") or "")
+            try:
+                from app import workflow_lib as wl
+                tpls = wl.scan(path, include_official=False)
+            except Exception:           # noqa: BLE001 - 本地扫失败才真的没得选
+                tpls = []
+            try:                        # 官方模板（pip 包里的 668 个）单独兜底：
+                from app import workflow_lib as wl   # 解析它偶尔会炸，不该连累本地
+                more = wl.scan(path, include_official=True,
+                               python_path=str(inst.get("python_path") or ""))
+                if more:
+                    tpls = more
+            except Exception:           # noqa: BLE001
+                pass
+        self.cb_wf.blockSignals(True)
+        self.cb_wf.clear()
+        self._wf_map = {}
+        self.cb_wf.addItem(T("不绑定工作流（不推荐）"))
+        for t in tpls[:200]:            # 本地优先（scan 已排序），控制在 200 项
+            label = "%s · %d 节点" % (t.get("title") or t.get("name") or "",
+                                      int(t.get("node_count") or 0))
+            self.cb_wf.addItem(label)
+            self._wf_map[label] = t
+        if self.cb_wf.count() > 1:
+            self.cb_wf.setCurrentIndex(1)       # 默认选第一个工作流（推荐路径）
+        self.cb_wf.blockSignals(False)
+        self._on_wf_changed()
+
+    def _on_wf_changed(self, *_a) -> None:
+        """选中工作流 → 立刻算「几个节点 / 几个模型 / 缺哪些」"""
+        tpl = self._wf_map.get(self.cb_wf.currentText())
+        if not tpl:
+            self._wf_ctx = None
+            if self.cb_wf.count() <= 1:
+                self.lb_wf.setText(
+                    T("实例里还没有工作流：先到「工作流」页导入，再回来生成"))
+                self.lb_wf.setStyleSheet("color:#9aa4b2;")
+            else:
+                self.lb_wf.setText(
+                    T("不绑定工作流时会由 AI 自己编节点与模型，生成后多半跑不起来"))
+                self.lb_wf.setStyleSheet("color:#e8a33d;")
+            return
+        try:
+            from app import toolbench_gen as gen
+            ctx = gen.workflow_context(tpl, self._current_inst())
+        except Exception as e:          # noqa: BLE001
+            self._wf_ctx = None
+            self.lb_wf.setText("%s: %s" % (T("读取工作流失败"), e))
+            return
+        self._wf_ctx = ctx
+        n_model = len(ctx.get("requires") or [])
+        head = T("%d 个节点 · %d 个模型") % (ctx.get("node_count") or 0, n_model)
+        if not ctx.get("checked"):
+            self.lb_wf.setText(head + " · " + T("未核对实例里的模型"))
+            self.lb_wf.setStyleSheet("color:#9aa4b2;")
+            self.lb_wf.setToolTip("")
+        elif ctx.get("missing"):
+            lack = ctx["missing"]
+            self.lb_wf.setText(head + " · " + T("缺 %d 个（悬停看清单）") % len(lack))
+            self.lb_wf.setStyleSheet("color:#e8a33d;")
+            # 清单过长会把这一行撑成三行，完整信息放 tooltip
+            self.lb_wf.setToolTip("\n".join(
+                "%s → models/%s" % (x["file"], x["dir"]) for x in lack))
+        else:
+            self.lb_wf.setText(head + " · " + T("模型齐全"))
+            self.lb_wf.setStyleSheet("color:#4cd47c;")
+            self.lb_wf.setToolTip("")
+
     # ------------------------------------------------------------------ 生成
     def _start(self) -> None:
-        """起步：校验描述 → 起生成 worker → 日志流式 append。"""
+        """起步：校验（工作流 或 描述）→ 起生成 worker → 日志流式 append。"""
         desc = self.ed_desc.text().strip()
-        if not desc:
+        wf = self._wf_ctx if isinstance(self._wf_ctx, dict) and \
+            self._wf_ctx.get("name") else None
+        if not desc and not wf:
             # 空描述：进度区提示（不弹模态；worker 里还有一道兜底）
             self.ed_desc.setProperty("error", True)
             self.ed_desc.style().unpolish(self.ed_desc)
             self.ed_desc.style().polish(self.ed_desc)
             self.ed_desc.setFocus()
-            self._log(T("请先填写一句话描述"))
+            self._log(T("请先选择工作流，或填写一句话描述"))
             return
         self.ed_desc.setProperty("error", False)
         self.ed_desc.style().unpolish(self.ed_desc)
@@ -116,11 +228,9 @@ class ToolbenchGenDialog(QDialog):
         self.b_gen.setEnabled(False)
         self.ed_log.clear()
         self._log(T("开始生成…"))
-        inst = None
-        if self.cb_inst.isVisible():
-            inst = self._inst_map.get(self.cb_inst.currentText())
+        inst = self._current_inst()
         settings = dict(self._cfg.get("settings") or {})
-        w = ToolbenchGenerateWorker(settings, desc, inst, parent=self)
+        w = ToolbenchGenerateWorker(settings, desc, inst, parent=self, wf=wf)
         w.sig_log.connect(self._log)
         w.sig_done.connect(self._on_done)
         swap_worker(self, "_worker", w)

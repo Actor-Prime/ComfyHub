@@ -387,8 +387,8 @@ app = QApplication.instance() or QApplication([])
 from app.workers import ToolbenchGenerateWorker   # noqa: E402
 
 rec = {}
-def _rec_generate(settings, desc, inst=None, log=print):
-    rec.update(settings=settings, desc=desc, inst=inst)
+def _rec_generate(settings, desc, inst=None, log=print, wf=None):
+    rec.update(settings=settings, desc=desc, inst=inst, wf=wf)
     log("进度一")
     log("进度二")
     return {"ok": True, "msg": "stub", "bench": {"id": "tb_w"},
@@ -406,6 +406,7 @@ check("7b sig_log 流式两条",
 check("7c 透传 settings/desc/inst",
       rec.get("desc") == "做个台" and rec.get("inst") is _INST
       and rec.get("settings", {}).get("ai_enabled") is True, rec.keys())
+check("7c2 不选工作流时 wf 传 None", rec.get("wf") is None, rec.get("wf"))
 
 got2 = []
 def _boom(*a, **k):

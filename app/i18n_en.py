@@ -2019,6 +2019,25 @@ EN_DICT = {
     "描述": "Description",
     "描述一句话你想做的工具\u2026":
         "Describe in one sentence what tool you want\u2026",
+    # ---------- 0.8.47 生成工具台改为「先选工作流」 ----------
+    "刷新": "Refresh",
+    "不绑定工作流（不推荐）": "No workflow bound (not recommended)",
+    "实例里还没有工作流：先到「工作流」页导入，再回来生成":
+        "This instance has no workflow yet. Import one on the Workflows "
+        "page, then come back.",
+    "不绑定工作流时会由 AI 自己编节点与模型，生成后多半跑不起来":
+        "Without a workflow the AI makes up nodes and model names, and the "
+        "result usually won't run.",
+    "读取工作流失败": "Failed to read the workflow",
+    "%d 个节点 · %d 个模型": "%d nodes · %d models",
+    "未核对实例里的模型": "models not checked against this instance",
+    "缺 %d 个（悬停看清单）": "%d missing (hover for the list)",
+    "模型齐全": "all models present",
+    "缺 %d 个模型": "%d models missing",
+    "缺 %d 个模型：%s（工具台能打开，但出不了图）":
+        "%d models missing: %s (the toolbench opens but cannot generate)",
+    "请先选择工作流，或填写一句话描述":
+        "Pick a workflow first, or write a one-sentence description",
     "不依赖": "No dependency",
     "进度": "Progress",
     "进度日志将在这里滚动\u2026": "Progress log will scroll here\u2026",
