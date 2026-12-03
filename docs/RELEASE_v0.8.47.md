@@ -1,8 +1,9 @@
 # ComfyHub v0.8.47
 
-这一版是六条客户反馈：**修复窗口的下载进度不再刷屏**、**AMD 显卡不再被写成 CUDA**、
+这一版是七条客户反馈：**修复窗口的下载进度不再刷屏**、**AMD 显卡不再被写成 CUDA**、
 **点「后台运行」后还能把进度窗口找回来**、**修复时的 torch 下载真的能续传、也能暂停**、
-**「安装组件」阶段 pip 自己下载时也有进度条**、**生成工具台改成「先选工作流」并处理模型缺失**。
+**「安装组件」阶段 pip 自己下载时也有进度条**、**生成工具台改成「先选工作流」并处理模型缺失**、
+**插件横幅不再把「可选节点没启用」报成「插件加载失败」**。
 
 ---
 
@@ -311,3 +312,55 @@ Range 请求正常返回 206，加入分段白名单。638MB 的包不再单连�
 变异验证：不判缺失模型 → 6 红；忽略工作流提示词段 → 2 红；不写 `bench.workflow` → 3 红。
 
 回归：`test_toolbench_gen` 76、`test_toolbench_ui` 92/92、`test_lang_switch` 10/10。
+
+---
+
+# 七、插件横幅误报：把「节点没启用」报成「插件加载失败」
+
+客户截图：启动后横幅写「2 个插件加载失败（ComfyUI-KJNodes、comfyui_controlnet_aux），
+缺 onnx、sageattention、triton · 多半是插件依赖没装全，可一键补装」。
+
+进日志核对，**两个插件都加载成功了**：
+
+```
+[WARNING] KJNodes: PatchTritonVAE node could not be imported. PatchTritonVAE will be unavailable.
+[WARNING] Warning: Could not load sageattention: No module named 'sageattention'
+[WARNING] WanVideoWrapper WARNING: FantasyPortrait nodes not available: No module named 'onnx'
+...
+0.2 seconds: F:\ComfyUI-aki-v3\ComfyUI\custom_nodes\comfyui_controlnet_aux
+```
+
+- KJNodes 只是 `PatchTritonVAE` 一个节点 import 失败，`__init__.py` 里 try/except 住了，
+  其余节点照常注册；
+- onnx / sageattention 是 WanVideoWrapper 的可选节点/加速后端警告，被「就近归属」
+  挂到后面刚启动的 controlnet_aux 头上（它连打三行 `<路径] | INFO -> Using ...`）；
+- 这三个包**都不在插件 requirements.txt 里**，点「一键补装」等于点了个寂寞。
+
+## 根因三条
+
+1. **没区分「插件挂了」和「插件活着、个别节点没启用」**：`will be unavailable` /
+   `nodes not available` / `Could not load <pkg>` 这类「软失败」被当成整插件失败；
+2. **就近归属找过头**：向后扫 8 行遇到「正常启动信息」也不收手，撞上别的插件就认；
+3. **ANSI 色码没剥**：日志行其实是 `\x1b[1m\x1b[33m[WARNING]\x1b[0m`，
+   `^\[WARNING\]` 这类锚点全对不上，自报名（`WanVideoWrapper WARNING:`）也认不出。
+
+顺带修掉目录名带尾巴：旧正则把 `comfyui_controlnet_aux]` 连右方括号一起当插件名。
+
+## 改后
+
+- **软失败单独归类**（`partial`）：整块 traceback 一起标记为已消费，不再反算成整插件失败；
+- 软失败**不上横幅**、不推「一键补装」，只写进 `app.log`（客服排查「某个节点怎么没有」）
+  和硬失败横幅的 tooltip；
+- 硬失败（`Cannot import` / `IMPORT FAILED` / `Error loading` / `FATAL ERROR`）照报，
+  XB_ToolBox 那种「插件自己 catch 后打 FATAL ERROR + 另一行模块名」的老现场仍然捞得到；
+- 就近归属遇到 `| INFO ->` / `Loaded N nodes` / `已就绪` 这类正常启动信息就收手。
+
+## 测试
+
+`tests/test_plugin_log_soft.py`（37 条）：客户原样日志（带色码）→ 不再报失败、
+不推补装、不牵连 controlnet_aux；triton/onnx/sageattention 落进 `partial` 且归属正确；
+真失败（GGUF 缺 gguf、IMPORT FAILED、XB_ToolBox 缺 cv2）照报；软硬同名时软失败让位；
+进程层端到端不触发横幅回调但写进 `app.log`。
+
+回归：`test_plugin_log_hint` 28、`test_plugin_deps` 55、`test_plugin_ops` 15、
+`test_plugin_deps_guard` 64（顺手修掉它两处陈旧桩：`prog=` 关键字、`win.close()` 弹模态卡死）。

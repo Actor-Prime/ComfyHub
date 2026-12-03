@@ -1987,6 +1987,11 @@ EN_DICT = {
     "若该目录是从 GitHub 克隆的模型仓库而非插件，请直接删除，重装无效":
         "If this directory is a model repo cloned from GitHub rather than "
         "a plugin, delete it directly — reinstalling won't help",
+    # ---------- 0.8.47 插件日志「软失败」文案（2026-12-03 客户误报） ----------
+    # 「N 个插件的部分节点未启用（…），缺 xxx」前半句是运行期拼接，不入表；
+    # 这里只收固定尾巴和分类词。
+    "其余节点正常，可不处理": "Other nodes are fine — no action needed",
+    "有插件部分节点未启用": "Some plugin nodes are not enabled",
     # ---------- 0.8.42 T09 工具台页签（NAV/卡片/生成对话框静态片段） ----------
     # 状态词在 _apply_statuses 渲染时过 T()（§9.1 动态展示文案）；行 3 的
     # 「端口 N · 目录」是运行期拼接不入表，只翻「端口」片段。

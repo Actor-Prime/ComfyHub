@@ -978,6 +978,11 @@ class MainWindow(QMainWindow):
             "%s：%s" % (p.get("name") or "（未识别出插件）",
                         "、".join(p.get("mods") or []) or "原因未解析出")
             for p in hit.get("plugins") or [])
+        # 「部分节点未启用」不另开横幅，但跟着进 tooltip：用户想找那个缺少的
+        # 节点时，一眼能看到是哪个包没装（2026-12-03）
+        part = plugin_log.summarize_partial(hit)
+        if part:
+            tip = (tip + "\n\n" + part) if tip else part
         self._deps_inst = iid
         self.plugin_banner.show_hit(text, hit.get("lines") or [], deps_hint, tip)
         self.statusBar().showMessage(text, 12000)

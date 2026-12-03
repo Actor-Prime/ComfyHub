@@ -26,10 +26,20 @@ Exception when validating node: '78:70'」，没人会把这两件事联系起�
 """
 import re
 
+# ComfyUI 的启动输出带 ANSI 颜色码（`\x1b[1m\x1b[33m[WARNING]\x1b[0m ...`），
+# 不剥掉的话 `^\s*\[WARNING\]` 这类锚点全都对不上 —— 2026-12-03 的误报就是
+# 这么来的：`_self_name` 认不出「WanVideoWrapper WARNING:」，只能靠就近归属，
+# 于是 onnx 被算到了后面刚启动的 comfyui_controlnet_aux 头上。
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
 _CANNOT = re.compile(r"Cannot import\s+(.+?)\s+module for custom nodes", re.I)
 _IMPORT_FAILED = re.compile(r"(?:\(IMPORT FAILED\)|IMPORT FAILED:)", re.I)
 _NO_MODULE = re.compile(r"No module named\s+['\"]?([A-Za-z0-9_.\-]+)['\"]?")
-_CUSTOM_NODES = re.compile(r"custom_nodes[\\/]+([^\\/\s\"']+)", re.I)
+# 目录名的字符集要排掉右方括号/逗号/冒号等：插件启动时打的是
+#   `<插件] | INFO -> Using ort providers: ['CUDAExecutionProvider', ...]>`
+# 旧正则 `[^\\/\s\"']+` 会把 `comfyui_controlnet_aux]` 连方括号一起当目录名。
+_CUSTOM_NODES = re.compile(
+    r"custom_nodes[\\/]+([^\\/\s\"'\[\](),;:#]+)", re.I)
 # 「文件不存在」型失败（2026-11-22）：目录在、但 __init__.py 没有 →
 # 不是缺包，是插件目录装坏了，补依赖永远修不好，必须分开判。
 _MISSING_FILE = re.compile(r"No such file or directory:\s*['\"]([^'\"]+)['\"]", re.I)
@@ -53,13 +63,48 @@ _NEAR_FWD = 8        # 往后最多找多少行
 # 往里找会把 traceback 错绑到相邻插件上，所以向后查找要跳过它们
 _SECONDS = re.compile(r"\bseconds?\b\s*[:(]", re.I)
 
+# --------------------------------------------------------------- 软失败（2026-12-03）
+# 客户现场：横幅报「2 个插件加载失败（ComfyUI-KJNodes、comfyui_controlnet_aux），
+# 缺 onnx、sageattention、triton · 可一键补装」，实际两个插件都**加载成功**：
+#   [WARNING] KJNodes: PatchTritonVAE node could not be imported.
+#             PatchTritonVAE will be unavailable.          ← 插件自己 try/except
+#   [WARNING] Warning: Could not load sageattention: No module named 'sageattention'
+#   [WARNING] WanVideoWrapper WARNING: FantasyPortrait nodes not available:
+#             No module named 'onnx'
+# 三句都是「某个节点/可选加速后端没启用」，其余节点照常注册；而且这三个包
+# 根本不在插件 requirements.txt 里，推「一键补装」等于给一个点了没用的按钮。
+# 所以「整插件挂了」和「插件活着但有节点没启用」必须分开：后者只进 partial，
+# 不上横幅、不推补装（横幅里出现补装按钮，用户就会去点，然后什么都没发生）。
+_SOFT = re.compile(r"could not be imported|will be unavailable|"
+                   r"nodes? (?:is |are )?not available|will not be available|"
+                   r"could not load [A-Za-z0-9_.\-]+", re.I)
+# 真失败锚点：命中就说明是整插件挂了，软判定让位（先判硬，再判软）
+_HARD = re.compile(r"Cannot import|Error loading|IMPORT FAILED|"
+                   r"FATAL ERROR|Loading Failed|加载失败", re.I)
+# 软声明的后续块长什么样：Traceback / File "..." / 缩进代码行 / 异常行
+_TB = re.compile(r"^\s*(?:Traceback \(most recent call last\)|File \"|"
+                 r"The above exception|During handling|"
+                 r"[\w.]*(?:Error|Exception)\b|No module named|[\^~]{3,})", re.I)
+# 新事件行（[INFO]/[WARNING] 级别标签或 Import times 汇总行）＝ 软块到此为止
+_EVENT = re.compile(r"^\s*\[(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\]|"
+                    r"^\s*\d+\.\d+ seconds?\b", re.I)
+# 正常启动信息行：出现在别的插件名下时，说明「就近归属」找过头了
+# （controlnet_aux 启动会连打三行 `<路径] | INFO -> Using ...`，
+#  于是 WanVideoWrapper 的 onnx 警告被算到它头上）
+_OKLINE = re.compile(r"\|\s*INFO\s*->|->\s*Using\b|Loaded \d+ .*nodes|"
+                     r"nodes? (?:is |are )?ready|已就绪", re.I)
+_SOFT_FWD = 30       # 软声明后面最多吞多少行 traceback
+_NAME_HEAD = re.compile(r"^\s*(?:\[(?:WARNING|INFO|ERROR)\]\s*)?"
+                        r"([A-Za-z][A-Za-z0-9_.\-]{2,})"
+                        r"(?:\s+WARNING)?\s*:")
+
 # 这些扩展名说明「文件真的缺了」而不是「缺包」
 _FILE_SUFFIX = (".py", ".pyc", ".dll", ".pyd", ".so", ".json", ".yaml", ".yml")
 
 
 def plugin_of(text: str) -> str:
     """从一段日志里的路径取出插件目录名（取不到返回空串）"""
-    m = _CUSTOM_NODES.search(text or "")
+    m = _CUSTOM_NODES.search(_ANSI.sub("", text or ""))
     return m.group(1).strip().strip("\"'") if m else ""
 
 
@@ -86,6 +131,9 @@ def _nearby_plugin(idx: int, at: dict, skip: set, lines=None) -> str:
             continue
         if lines is not None and j in at and _FAIL_WORD.search(lines[j] or ""):
             break
+        # 正常启动信息（别的插件加载成功的自述）不是归属，撞到就收手
+        if lines is not None and _OKLINE.search(lines[j] or ""):
+            break
         return at[j]
     for d in range(1, _NEAR_BACK + 1):
         j = idx - d
@@ -99,16 +147,61 @@ def _nearby_plugin(idx: int, at: dict, skip: set, lines=None) -> str:
     return ""
 
 
+def _self_name(text: str) -> str:
+    """从日志行里取插件自报的名字（`KJNodes: ...` / `WanVideoWrapper WARNING: ...`）
+
+    只用于软失败：软声明行往往不带路径，而退一步靠「就近」容易串到别的插件，
+    插件自己打的 logger 前缀反而更可信（2026-12-03：onnx 被算到 controlnet_aux）。
+    """
+    m = _NAME_HEAD.match(_strip_ts(_ANSI.sub("", text or "")))
+    if not m:
+        return ""
+    name = m.group(1).strip()
+    return "" if name.lower() in ("warning", "error", "info", "traceback") else name
+
+
+# 控制台里落盘的日志行前面还有 `[22:13:21] [inst_2a9c1a57] ` 这样的前缀，
+# 空白行甚至只剩前缀本身。软块判定要能跨过它们（2026-12-03：整段 traceback 被
+# 一条「只有时间戳的空行」截断，后半段的 ImportError 又被算成整插件失败）。
+_TS_PREFIX = re.compile(r"^(?:\[\d\d:\d\d:\d\d\] ?)?(?:\[inst_[0-9a-f]+\] ?)?", re.I)
+
+
+def _strip_ts(text: str) -> str:
+    return _TS_PREFIX.sub("", text or "")
+
+
+def _soft_block(i: int, texts) -> tuple:
+    """软声明行 i 及其 traceback 块的结束下标（含）
+
+    块内所有行都不参与「插件加载失败」记账 —— 否则 traceback 里那句
+    `No module named 'triton'` 仍会被算成 KJNodes 缺 triton，软判定等于没做。
+    """
+    end = i
+    for j in range(i + 1, min(len(texts), i + _SOFT_FWD + 1)):
+        ln = _strip_ts(texts[j])
+        if not ln.strip():
+            continue                      # traceback 中间常夹空行
+        if _EVENT.match(ln) or _SECONDS.search(ln):
+            break
+        if _TB.match(ln) or ln[:1].isspace():
+            end = j
+            continue
+        break
+    return end
+
+
 def analyze(lines) -> dict:
     """扫描日志行 → 插件加载失败汇总
 
     返回：
       {"count": 插件数, "plugins": [{"name", "mods": [...]}],
        "modules": [去重模块名], "lines": [原始行，最多 8 条],
-       "incomplete": [目录不完整的插件名]}
-    count=0 表示没有失败，调用方直接跳过即可。
+       "incomplete": [目录不完整的插件名],
+       "partial": [{"name", "mods"} 软失败：插件活着、个别节点/后端没启用]}
+    count=0 表示没有失败，调用方直接跳过即可；partial 不参与 count，
+    也不推「一键补装」。
     """
-    texts = [(t or "").rstrip("\r\n") for t in (lines or [])]
+    texts = [_ANSI.sub("", (t or "")).rstrip("\r\n") for t in (lines or [])]
     rows = list(enumerate(texts))
     # 每一行里出现的 custom_nodes 目录名（一行可能只有路径，没别的信息）
     at, summary = {}, set()
@@ -120,10 +213,34 @@ def analyze(lines) -> dict:
         if _SECONDS.search(line):
             summary.add(i)
 
+    # ---------- 第一遍：软失败（插件自己 catch 掉、只有节点/后端没启用）----------
+    # 先扫出来，把整块行标成「已消费」，第二遍才不会被 traceback 里的模块名
+    # 反过来判成「整插件加载失败」。
+    soft_used = set()
+    partial = {}
+    for i, line in rows:
+        if not line or _NOISE.search(line):
+            continue
+        if _HARD.search(line) or not _SOFT.search(line):
+            continue
+        end = _soft_block(i, texts)
+        mods = set()
+        for j in range(i, end + 1):
+            if _NOISE.search(texts[j]) and j != i:
+                continue
+            for mm in _NO_MODULE.finditer(texts[j]):
+                mods.add(mm.group(1))
+        name = at.get(i) or _nearby_plugin(i, at, summary, texts) \
+            or _self_name(line)
+        partial.setdefault(name, set()).update(mods)
+        soft_used.update(range(i, end + 1))
+
     plugins = {}          # name -> set(mods)；名字为空串表示「归属不明」
     incomplete = set()    # 目录装坏了（缺 __init__.py 之类），不是缺包
     keeps = []
     for i, line in rows:
+        if i in soft_used:
+            continue
         if not line or _NOISE.search(line):
             continue
         failed = bool(_FAIL_WORD.search(line))
@@ -165,15 +282,24 @@ def analyze(lines) -> dict:
         if nm in plugins:
             plugins[nm] = set()
 
+    # 硬失败优先：同一个名字已经算作「插件挂了」，就别再报一次「部分节点」
+    for nm in plugins:
+        partial.pop(nm, None)
+
     mods_all = sorted({m for v in plugins.values() for m in v})
     out_plugins = [{"name": k, "mods": sorted(v)}
                    for k, v in sorted(plugins.items(), key=lambda kv: kv[0].lower())]
+    out_partial = [{"name": k, "mods": sorted(v)}
+                   for k, v in sorted(partial.items(), key=lambda kv: kv[0].lower())]
+    # 既没名字也没模块名 = 什么都没有，别让它变成一条空提示
+    out_partial = [p for p in out_partial if p["name"] or p["mods"]]
     return {
         "count": len(out_plugins),
         "plugins": out_plugins,
         "modules": mods_all,
         "lines": keeps,
         "incomplete": sorted(incomplete),
+        "partial": out_partial,
     }
 
 
@@ -193,6 +319,32 @@ def signature(hit: dict) -> str:
     return "|".join(sorted(p["name"] for p in hit.get("plugins") or [])) \
         + "#" + ",".join(hit.get("modules") or []) \
         + "@" + ",".join(hit.get("incomplete") or [])
+
+
+def summarize_partial(hit: dict, max_items: int = 3) -> str:
+    """软失败的一句话（只进日志/tooltip，不上横幅）
+
+    「2 个插件的部分节点未启用（ComfyUI-KJNodes、WanVideoWrapper），
+      缺 onnx、sageattention、triton · 其余节点正常」
+
+    这类缺失（triton / sageattention / onnx）在 ComfyUI 生态里是常态，
+    插件自己都打了「will be unavailable」——天天弹横幅只会训练用户无视它。
+    """
+    hit = hit or {}
+    rows = hit.get("partial") or []
+    if not rows:
+        return ""
+    names = [p.get("name") for p in rows if p.get("name")]
+    mods = sorted({m for p in rows for m in (p.get("mods") or [])})
+    head = ("%d 个插件的部分节点未启用（%s）"
+            % (len(names) or len(rows), "、".join(names[:max_items]))
+            if names else "有插件部分节点未启用")
+    if len(names) > max_items:
+        head = head[:-1] + "…）"
+    if mods:
+        head += "，缺 %s%s" % ("、".join(mods[:max_items]),
+                              "…" if len(mods) > max_items else "")
+    return head + "　·　其余节点正常，可不处理"
 
 
 def summarize(hit: dict, max_plugins: int = 3, max_mods: int = 3) -> str:

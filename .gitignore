@@ -50,6 +50,8 @@ temp/
 !tests/test_plugin_update_history.py
 !tests/test_port_reclaim.py
 !tests/test_plugin_log_hint.py
+# 0.8.47 插件横幅误报（软失败 / 就近归属 / ANSI 色码）
+!tests/test_plugin_log_soft.py
 !tests/test_toolbench_registry.py
 !tests/test_toolbench_ops.py
 !tests/test_toolbench_gen.py

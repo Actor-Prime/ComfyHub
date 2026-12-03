@@ -63,6 +63,16 @@ class ProcManager:
         except Exception:
             return None
         if not hit.get("count"):
+            # 只有「部分节点未启用」（triton / sageattention / onnx 这类）时
+            # 不弹横幅：插件本身是好的，天天提示只会训练用户无视告警。
+            # 但得留痕 —— 用户问「某个节点怎么没有」时，客服能查到原因。
+            part = plugin_log.summarize_partial(hit)
+            if part:
+                try:
+                    from app.log import log_info
+                    log_info("[%s] %s" % (iid, part))
+                except Exception:
+                    pass
             return hit
         sig = plugin_log.signature(hit)
         seen = self._dep_seen.setdefault(iid, set())

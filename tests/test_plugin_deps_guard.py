@@ -293,9 +293,9 @@ def test_wizard_wiring():
     calls = []
     orig = (sw.bootstrap.install_comfyui_requirements, sw.bootstrap.install_manager_deps)
     try:
-        sw.bootstrap.install_comfyui_requirements = lambda py, cp, log=None, mirror="": (
+        sw.bootstrap.install_comfyui_requirements = lambda py, cp, log=None, mirror="", prog=None: (
             calls.append(("req", py, cp)), True)[1]
-        sw.bootstrap.install_manager_deps = lambda cp, py, log=None, mirror="": (
+        sw.bootstrap.install_manager_deps = lambda cp, py, log=None, mirror="", prog=None: (
             calls.append(("mgr", cp, py)), {"ok": True})[1]
         ok = sw.install_requirements_then_manager({"python_path": "P", "comfyui_path": "C"},
                                                   log=lambda *_: None)
@@ -417,7 +417,10 @@ def test_banner_ui():
     inst = {"id": "i1", "name": "测试实例", "comfyui_path": tmp,
             "python_path": sys.executable, "port": 8199}
     try:
-        win = mw.MainWindow({"instances": [inst], "settings": {}})
+        # close_behavior 必须显式给 "close"：默认 "ask" 会在 win.close() 时弹
+        # 模态选择框，offscreen 下 exec() 死等（本节曾因此卡死 3 分钟）
+        win = mw.MainWindow({"instances": [inst],
+                             "settings": {"close_behavior": "close"}})
     except TypeError:
         win = mw.MainWindow()
     hit = {"count": 2,
@@ -439,6 +442,10 @@ def test_banner_ui():
     check("无模块名时按钮降级为「打开依赖自检」",
           win.plugin_banner.b_fix.text() == "打开依赖自检",
           win.plugin_banner.b_fix.text())
+    # 默认 close_behavior 是 "ask"，win.close() 会弹「退出/最小化」模态框，
+    # offscreen 下 exec() 死等（本节曾因此卡死）。_quit_direct 走直退路径 ——
+    # 和托盘「退出」菜单同一条，既是测试要的，也不依赖配置默认值。
+    win._quit_direct = True
     win.close()
 
 
