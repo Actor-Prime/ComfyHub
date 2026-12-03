@@ -1351,23 +1351,8 @@ EN_DICT = {
 
     # ---- 本地模型（可选组件，2026-11-15）----
     "本地模型（可选组件）": "Local model (optional component)",
-    # ---- 组件包卡片（2026-11-15）----
-    # 2026-12-03 客户反馈：组件包改为默认不常显，模型库标题行给切换入口
-    "选装组件": "Optional packs",
-    "MiniMax H3 低显存文生视频模型包（约 28.2 GB，选装；不装不影响正常出图）":
-        "MiniMax H3 low-VRAM video pack (~28.2 GB, optional; not required for "
-        "normal generation)",
-    # 「模型库顶部常显选装组件包」开关 0.8.47 已删（客户要求），对应译文一并移除
-    "MiniMax H3 · W4A8 低显存文生视频":
-        "MiniMax H3 · W4A8 low-VRAM text-to-video",
-    "12GB 显存可跑，1344×768 一条约 150 秒（带音轨）。"
-    "4bit W4A8 量化扩散模型 + NVFP4 文本编码器 + 双 VAE + 4 步加速 LoRA。":
-        "Runs on 12GB VRAM, about 150s per 1344x768 clip with audio. "
-        "4-bit W4A8 diffusion model + NVFP4 text encoder + two VAEs + 4-step LoRA.",
-    "· ComfyUI 0.3.60+（w4a8 需要 comfy-kitchen 后端，内核已内置）":
-        "· Requires ComfyUI 0.3.60+ (w4a8 needs the comfy-kitchen backend; bundled)",
-    "一键下载": "Download all",
-    "打开目录": "Open folder",
+    # ---- 组件包卡片已删除（0.8.47 客户要求：功能与相关模块整体移除）----
+    # 「已就绪」仍被 comfyui_page 的状态标签使用，保留
     "已就绪": "Ready",
     # ---- 残留模型清理（2026-11-16）----
     "清理残留模型": "Clean leftover models",
@@ -1378,16 +1363,7 @@ EN_DICT = {
         "These weights are no longer in the model list. Deleting them frees "
         "%s:\n\n%s\n\nDelete them?",
     "已清理 %d 个文件，释放 %s": "Removed %d file(s), freed %s",
-    "待下载": "Not downloaded",
-    "未选择实例": "No instance selected",
-    "组件定义缺失": "Component definition missing",
     "下载中…": "Downloading…",
-    "准备下载…": "Preparing…",
-    "下载完成": "Download complete",
-    "下载完成，起步工作流已放入实例的 workflows 目录":
-        "Download complete. Starter workflow copied into the instance workflows folder",
-    "%d/%d · 共 %s": "%d/%d · %s total",
-    "%d/%d · 还需 %s": "%d/%d · %s to download",
     "本地模型（内置组件）": "Local model (built-in)",
     "在「本地模型（可选组件）」卡片里安装并启动；离线可用，不消耗任何 API 额度":
         "Install and start it from the “Local model (optional component)” card. "

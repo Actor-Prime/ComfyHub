@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """模型镜像端点可配置化（2026-11-16）
 
-背景：HF 下载端点此前硬编码在五处（model_store / component_packs /
+背景：HF 下载端点此前硬编码在五处（model_store /
 local_llm / tools / bootstrap 白名单），用户换自建反代或公司内网镜像
 只能改代码重编译。现在收敛到 app.mirror，设置页开放填写。
 
@@ -167,13 +167,10 @@ def test_whitelist_link():
 def test_consumers():
     print("[B] 消费方传导")
     from app import mirror as m
-    from app import model_store, component_packs, local_llm
+    from app import model_store, local_llm
     try:
         m.set_endpoint("https://my.corp.local/hf")
         check("搜索/下载地址跟着换", model_store.base_url() == "https://my.corp.local/hf")
-        packs = component_packs._ms_urls("a/b", "c/d.gguf")
-        check("组件包兜底源跟着换", packs[-1] == "https://my.corp.local/hf/a/b/resolve/main/c/d.gguf")
-        check("组件包 ModelScope 源不动", packs[0].startswith("https://modelscope.cn/"))
         got = local_llm._endpoint_urls(["https://hf-mirror.com/u/r/resolve/main/m.gguf",
                                         "https://github.com/x/y.zip"])
         check("本地模型地址跟着换", got[0] == "https://my.corp.local/hf/u/r/resolve/main/m.gguf")

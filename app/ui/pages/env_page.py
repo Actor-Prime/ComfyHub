@@ -141,7 +141,7 @@ class FixDialog(QDialog):
     阶段行按 i18n 铁律拆控件：静态前缀 + 动态序号 + 静态阶段名。
     2026-12-03 客户反馈「下载进度 0% 刷屏」—— 进度行改单行原地刷新
     （见 add()），渲染后的行仍保留 `↓ 文件名: 已下/总量 MB (p%)` 前缀，
-    因为 FixWorker._DL_RE / component_card 都在解析它。
+    因为 FixWorker._DL_RE 与下载弹窗都在解析它。
     """
     STAGES = ("准备", "清理旧包", "下载组件", "安装组件", "装后验证")
     # 修复还在跑的时候窗口被收起（「后台运行」/ 右上角 X）→ 通知页面提示去哪找回
@@ -281,7 +281,7 @@ class FixDialog(QDialog):
           ↓ torch-...whl: 12.3/608.6 MB (2%) [██░░░░░░░░░░░░░░░░] 5.2 MB/s ETA 01:54
 
         前缀 `↓ 文件名: 已下/总量 MB (p%)` **一个字都没动**，
-        因为 FixWorker._DL_RE / component_card._on_log / FixWorker._track
+        因为 FixWorker._DL_RE / 下载弹窗 / FixWorker._track
         三处都在正则解析它（动了就会连带把修复窗口的总体百分比打坏）。
         """
         text = (text or "").rstrip()

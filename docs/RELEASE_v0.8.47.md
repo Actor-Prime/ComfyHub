@@ -782,3 +782,55 @@ D:\ComfyUI-Models\vae\qwen_image_2.1_vae_bf16.safetensors                   250 
 
 回归：`test_scan_upgrade` 37/37、`test_workflow_lib` 38/38、`test_model_paths` 34/34、
 `test_model_tree`、`test_model_prune` 全绿。
+
+---
+
+# 十五、删掉「选装组件」：功能与相关模块整体移除
+
+客户一句话：「这个选装组件的功能和相关的模块删除掉吧，不要这东西了。」
+
+不再保留入口、不再保留代码、不再保留资源文件 —— 不是隐藏，是删除。
+
+## 删了什么
+
+| 位置 | 内容 |
+|---|---|
+| `app/component_packs.py` | 组件包定义与安装逻辑（257 行）：PACKS 清单、`state()` 扫盘、`install()` 多源下载、随包工作流复制 |
+| `app/ui/pages/component_card.py` | 卡片 UI（279 行）：`ComponentCard` + `ComponentBar`、下载线程、`.part` 实时进度 |
+| `assets/components/` | H3-W4A8 随包工作流（60 KB） |
+| `app/ui/pages/models_page.py` | 标题行「选装组件」chip、`comp_bar` 容器、`_on_comp_toggled()`、`refresh_stats()` 里的组件刷新分支 |
+| `app/diag_export.py` | 诊断包里的「组件包 N/M 项就位」段落 |
+| `app/i18n_en.py` | 组件卡专属词条 15 条（选装组件 / 一键下载 / 待下载 / 组件定义缺失 / `%d/%d · 还需 %s` 等） |
+| `tests/test_component_packs.py`、`tests/test_comp_bar_visibility.py` | 两个只测该功能的用例文件（29 条 + 20 余条） |
+
+模型库标题行现在只剩：**模型库 | 实例信息 | 下载中心**。
+
+## 刻意保留的东西
+
+- **老配置里的 `show_comp_packs` 键**：不主动删、不报错、不再参与任何判定。用户配置文件是用户的东西，
+  为一个已消失的功能去改它没有必要（删键反而可能让老版本回滚时状态莫名重置）。
+- **本地模型「可选组件」相关词条**：那是本地 LLM 卡片（`local_llm_card.py`）的功能，
+  与本次删除的模型包无关，容易被名字带偏。
+- **`已就绪`**：`comfyui_page.py` 的状态标签还在用，词条保留。
+
+## 顺手修的注释债
+
+组件卡曾被三处注释当作「日志解析消费方」引用（`dl_progress.py`、`env_page.py` 两处）。
+模块删了，注释不能还指着不存在的文件 —— 改成「下载弹窗按 `↓` 前缀挑行」，
+`↓` 前缀这条铁律本身不变（`FixWorker._DL_RE` / `_track` 仍在解析）。
+
+`test_mirror_endpoint.py` 里「组件包兜底源跟着换」两条断言、`test_dl_progress_bar.py`
+里直接调 `ComponentCard._on_log` 的校验段一并移除；`↓` 前缀与 `_DL_RE` 的覆盖一条没少。
+
+## 影响
+
+- 源码净减约 **560 行** + 60 KB 随包工作流
+- 启动/切页少一条 `ComponentBar` 构造（虽然它早就是默认隐藏，但构造时仍会读盘）
+- 诊断包少一段无用信息
+
+## 测试
+
+组件相关的两个文件随功能删除；受影响的两个用例改写后仍全绿：
+`test_dl_progress_bar` 103 条、`test_mirror_endpoint` all green。
+`test_models_page` 25/25、`test_models_page_flow` 9/9、`test_row_height`、
+`test_diag_export` 57/57、`test_qa_v0840_i18n` 44/44、`test_lang_switch` 10/10。

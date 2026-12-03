@@ -12,14 +12,15 @@
 要求做成命令行那种单行原地刷新的进度条。
 
 **铁律：渲染后的行必须仍然以 `↓ {文件名}: {已下}/{总量} MB ({pct}%)` 开头。**
-因为有三处在正则解析这行（都不能改）：
+因为有两处在正则解析这行（都不能改）：
 
   1. `app/ui/pages/env_page.py` 的 `FixWorker._DL_RE` —— 驱动修复窗口总体百分比；
-  2. `app/ui/pages/component_card.py` 的 `_on_log()` —— 挑 `startswith("↓")` 的行显示；
-  3. `app/ui/pages/env_page.py` 的 `FixWorker._track()` —— 阶段关键词判断。
+  2. `app/ui/pages/env_page.py` 的 `FixWorker._track()` —— 阶段关键词判断。
+
+另外下载弹窗按 `startswith("↓")` 挑实时进度行原地刷新，前缀同样不能动。
 
 所以进度条、速度、ETA 全部**追加在括号后面**，前缀一个字节都不动；
-`app/bootstrap.py` 的日志格式也不动（它是数据源，一行纯文本，三个解析器都能吃下）。
+`app/bootstrap.py` 的日志格式也不动（它是数据源，一行纯文本，两个解析器都能吃下）。
 本模块只做「怎么显示」，不碰任何下载逻辑 —— 显示错了顶多难看，不会坏下载。
 """
 import re

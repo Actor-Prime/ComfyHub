@@ -401,17 +401,6 @@ def _one_instance(inst: dict, procs=None, states: dict | None = None) -> list:
             pass
         L.append("模型目录: " + ("；".join(rows) if rows else "（空或未下载）"))
 
-    # ---- 组件包（随包的一键下载清单）----
-    try:
-        from app import component_packs
-        for pack in getattr(component_packs, "PACKS", []):
-            st = component_packs.state(pack["id"], cp, str(inst.get("models_dir") or ""))
-            if st:
-                L.append(f"组件包 {st['name']}: {st['done']}/{st['total']} 项就位"
-                         + ("" if st["ready"] else f"（还缺 {st['need_text']}）"))
-    except Exception as e:
-        L.append(f"组件包: 状态读取失败（{type(e).__name__}）")
-
     # ---- ComfyUI 自己的日志（存在才记）----
     port = inst.get("port") or 8188
     cands = [os.path.join(cp, "user", f"comfyui_{port}.log"),

@@ -27,7 +27,6 @@ from app import instance as inst_lib
 from app import ui_state
 from app.workers import swap_worker
 from app.ui.pages.model_market_widget import ModelMarketWidget
-from app.ui.pages.component_card import ComponentBar
 from app.ui.download_center import DownloadCenter
 from app.ui.theme import card_table
 
@@ -87,24 +86,11 @@ class ModelsPage(QWidget):
         root.setContentsMargins(22, 18, 22, 18)
         root.setSpacing(10)
 
-        # 标题行：标题 | 选装组件切换 | stretch | 实例信息 | 下载中心
+        # 标题行：标题 | stretch | 实例信息 | 下载中心
         head = QHBoxLayout()
         t = QLabel("模型库")
         t.setStyleSheet("font-size:17px; font-weight:bold; color:#e6edf7;")
         head.addWidget(t)
-        # 选装组件包入口（2026-12-03 客户反馈）：0.8.45 客户刚装完就在模型库顶部
-        # 看到一张 28.2GB 的 MiniMax H3 下载卡，以为软件有问题/被塞了广告。
-        # 改成标题行里一个低调 chip：默认不展开，想用视频模型的人才点开。
-        # 0.8.47：设置页那个「常显」开关删掉了（客户：用户需要会自己下），
-        # 这里就固定从隐藏起步，chip 只做本次会话的临时显隐。
-        head.addSpacing(10)
-        self.b_comp = QPushButton(T("选装组件"))
-        self.b_comp.setObjectName("CatChip")      # 复用分类 chip 的浅色小样式
-        self.b_comp.setCheckable(True)
-        self.b_comp.setFixedHeight(24)
-        self.b_comp.setToolTip(T("MiniMax H3 低显存文生视频模型包（约 28.2 GB，"
-                                 "选装；不装不影响正常出图）"))
-        head.addWidget(self.b_comp)
         head.addStretch()
         self.lb_inst = QLabel()
         self.lb_inst.setStyleSheet("color:#9aa4b2;")
@@ -113,16 +99,6 @@ class ModelsPage(QWidget):
         self.dl_center.sig_queue_done.connect(lambda *_: self.refresh_stats())
         head.addWidget(self.dl_center)
         root.addLayout(head)
-
-        # 组件包（2026-11-15）：一整套能跑起来的模型清单 + 一键下载。
-        # 2026-12-03 起默认隐藏（客户反馈上述大卡片吓人），由标题行按钮控制；
-        # 0.8.47 起没有「常显」选项了，每次都从隐藏起步。
-        # parent 传 self（2026-12-03 QA 实测）：不传的话 QWidget 构造完 isWindow()
-        # 为 True，靠后面的 addWidget 才被 reparent —— 那一瞬间是真正的顶层窗口，
-        # 启动时会闪一帧原生浮窗。
-        self.comp_bar = ComponentBar(self._inst, self, visible_by_default=False)
-        root.addWidget(self.comp_bar)
-        self.b_comp.toggled.connect(self._on_comp_toggled)
 
         # 统一搜索行：范围切换 + 搜索框 + 搜索 + 本地操作
         bar = QHBoxLayout()
@@ -309,16 +285,6 @@ class ModelsPage(QWidget):
         elif self.ed_search.text().strip():
             self._do_search()
 
-    def _on_comp_toggled(self, on: bool):
-        """标题行按钮：本次会话内临时显隐（没有持久开关了）
-
-        故意不落盘（2026-12-03）：临时看一眼视频模型包不该顺手改用户配置；
-        0.8.47 起设置页的「常显」开关已删除，所以这里就是唯一入口。
-        """
-        self.comp_bar.setVisible(bool(on))
-        if on:
-            self.comp_bar.refresh()      # 刚显示出来，状态得是当前磁盘实况
-
     def _src_key(self) -> str:
         """当前来源筛选：all / builtin / extra"""
         i = self.src_group.checkedId()
@@ -471,12 +437,6 @@ class ModelsPage(QWidget):
             self.tb.setFocus()
 
     def refresh_stats(self):
-        # 组件包只在用户点开时才刷新（2026-12-03）：隐藏状态下扫模型目录纯浪费，
-        # 大模型库几万文件会让「刷新」按钮点下去像卡死
-        if (getattr(self, "comp_bar", None) is not None
-                and getattr(self, "b_comp", None) is not None
-                and self.b_comp.isChecked()):
-            self.comp_bar.refresh()
         self.tb.setRowCount(0)
         inst = self._inst()
         if inst:

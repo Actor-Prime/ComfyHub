@@ -7,13 +7,13 @@
 
 改法见 app/dl_progress.py + env_page.FixDialog.add()。**本轮最重要的回归点**：
 渲染后的行必须仍然以 `↓ 文件名: 已下/总量 MB (p%)` 开头，因为三处都在解析它
-（env_page.FixWorker._DL_RE / FixWorker._track、component_card._on_log）。
+（env_page.FixWorker._DL_RE / FixWorker._track）。
 
 覆盖：
   1. render_bar：0 / 1 / 0.5 / 越界 / width=1
   2. parse_line：标准行、前导空格、×8 线程后缀、非进度行
   3. 渲染行仍被 FixWorker._DL_RE 吃下（含 pct 数值正确）、
-     ComponentCard._on_log 仍认这行、tracker 里的文件名仍能取出
+     行首 ↓ 前缀不变、tracker 里的文件名仍能取出
   4. ProgressTracker：速度/ETA 数值、换文件名不串速度、进度回退不出负速度、
      跳变噪声丢弃
   5. FixDialog.add()：同文件原地刷新（blockCount 只涨 1）、换文件新起一行、
@@ -121,7 +121,7 @@ def test_parsers_compat(dp):
         check("_DL_RE 已下 MB 正确", abs(float(m.group(2)) - 121.0) < 0.06, m.group(2))
         check("_DL_RE 总量 MB 正确", abs(float(m.group(3)) - 608.6) < 0.06, m.group(3))
         check("_DL_RE 百分比正确", int(m.group(4)) == 19, m.group(4))
-    check("行首是 ↓（component_card 用 startswith 挑行）", line.startswith("↓"), line[:8])
+    check("行首是 ↓（下载弹窗按前缀挑行）", line.startswith("↓"), line[:8])
     check("行里不含 \\r", "\r" not in line)
 
     # 短文件名必须原样透传：省略只对超长名字生效，否则 _DL_RE 的 group(1)
@@ -134,30 +134,12 @@ def test_parsers_compat(dp):
           m2.group(1) if m2 else l_short)
 
     # 无总量的行：_DL_RE 本来就不认（它要求 total+pct），所以不受影响；
-    # 但渲染后仍须以 ↓ 开头，component_card 才挑得到
+    # 但渲染后仍须以 ↓ 开头，下载弹窗才挑得到
     l_nototal = dp.ProgressTracker(width=14).update(WHL, 12.3, 0.0, 0)
     check("无总量行以 ↓ 开头", l_nototal.startswith("↓"), l_nototal)
     check("无总量行不含 \\r", "\r" not in l_nototal)
-    check("无总量行仍被 component_card 认（startswith ↓）",
+    check("无总量行仍以 ↓ 开头（下载弹窗按前缀挑行）",
           l_nototal.lstrip().startswith("↓"))
-
-    # ComponentCard._on_log 只碰 self.lb_log.setText，可脱壳直接调（真实现，非断言替代）
-    class _Lb:
-        def __init__(self):
-            self.text = ""
-
-        def setText(self, s):            # noqa: N802 （Qt 命名）
-            self.text = s
-
-    class _Card:
-        def __init__(self):
-            self.lb_log = _Lb()
-
-    from app.ui.pages.component_card import ComponentCard
-    fake = _Card()
-    ComponentCard._on_log(fake, line)
-    check("ComponentCard._on_log 认这行", fake.lb_log.text == line,
-          repr(fake.lb_log.text[:40]))
 
     # FixWorker._track() 的阶段判定：进度行必须被判成「下载组件」阶段 3。
     # 直接造一个真 worker（QThread 不 start 就不会跑 run，纯逻辑可调）。

@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """模型镜像端点解析中心（2026-11-16）
 
-背景：HF 端点此前硬编码在五处——model_store.MIRROR、component_packs._HF、
+背景：HF 端点此前硬编码在五处——model_store.MIRROR、component_packs._HF
+（组件包模块已于 0.8.47 删除，那处硬编码随之消失）、
 local_llm.MODELS 里的 urls、tools.Downloader.download 的字符串替换、
 bootstrap 的 SSL 宽松名单与分段并发白名单。用户想换自建反代 / 公司内网镜像 /
 ModelScope 中转只能改代码重编译，所以收敛到这一个模块。

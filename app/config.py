@@ -236,10 +236,9 @@ _SETTINGS_DEFAULTS = {
     # 运行期由主窗写入（UI 不编辑，不进 _collect_settings，先例 remote_output_dir）
     "gpu_monitor_enabled": False,
     "gpu_monitor_screen": "",
-    # 选装组件包（2026-11-15 MiniMax H3 那套 28.2GB 清单）不再有任何「常显」开关：
-    # 0.8.47 客户明确要求删掉（「用户需要他会自己下，没必要搞这些」）。
-    # 老配置里残留的 show_comp_packs 会被忽略（sanitize 不再规范化它），
-    # 想用组件包的人从模型库标题行的「选装组件」临时点开。
+    # 模型库「选装组件包」（2026-11-15 的 MiniMax H3 28.2 GB 清单）已于 0.8.47
+    # 整体删除（客户：功能和相关模块都不要了）。老配置里残留的 show_comp_packs
+    # 键原样留着不报错，也不再参与任何判定。
 }
 _SETTINGS_CLAMPS = {"remote_cleanup_days": (30, 1, 365),
                     "remote_cleanup_max_gb": (10, 1, 500)}
@@ -281,8 +280,8 @@ def _sanitize_settings(cfg: dict) -> bool:
     if not isinstance(scr, str):
         st["gpu_monitor_screen"] = "" if scr is None else str(scr)
         changed = True
-    # 模型库选装组件包「常显」开关已于 0.8.47 删除（客户要求）。老配置里
-    # 残留的 show_comp_packs 原样留着不报错，也不再参与任何判定。
+    # 模型库选装组件包功能已于 0.8.47 整体删除（客户要求）。老配置里残留的
+    # show_comp_packs 原样留着不报错，也不再参与任何判定。
     return changed
 
 
