@@ -611,6 +611,9 @@ _THREADED_HOSTS = (
     "hf-mirror.com", "huggingface.co", "hf.co",
     "aliyuncs.com", "pytorch.org", "download.pytorch.org",
     "mirrors.cloud.tencent.com",
+    # AMD nightlies 是 S3 + CloudFront，实测 Accept-Ranges: bytes 且 206 正常，
+    # 638MB 的 torch wheel 单连接跑十几分钟，分段能明显缩短（2026-12-03）
+    "rocm.nightlies.amd.com",
 )
 
 
@@ -1414,8 +1417,61 @@ def _py_tag_of(python_exe: str) -> str:
         return ""
 
 
+_ROCM_LOCAL_KEEP = 8 * 1048576     # 本地断点 ≥8MB 才值得为它锁版本
+
+
+def _prefer_local_build(keys: list, want: dict, wdir: str | None, log=print) -> list:
+    """把「本地已有断点/完整 wheel」的构建排到候选最前（2026-12-03）
+
+    客户问「这个没有做断点续传吗」。断点是有的，但 ROCm 走 AMD nightlies，
+    **每天出新构建、文件名带构建日期**（…+rocm7.14.0a20260611-…whl）。原来每次
+    都取「最新构建」，于是今天下到 400MB 断开、明天再点，目标文件名变了，
+    600MB 的 .part 谁都认不出来 —— 体感就是「根本没有续传」。
+
+    这里改成：本地已有某个构建的 .part（≥8MB）或完整 wheel，就优先用那个构建；
+    没有本地痕迹才用最新。旧构建仍留在 S3 上（实测几个月前的都能下）。
+    """
+    if not wdir or not os.path.isdir(wdir) or len(keys) < 2:
+        return keys
+    keep = []
+
+    def _local(k):
+        fname = want["torch"][k][0]
+        full = os.path.join(wdir, fname)
+        try:
+            if os.path.isfile(full) and os.path.getsize(full) > 0:
+                return "full"
+            part = full + ".part"
+            if os.path.isfile(part) and os.path.getsize(part) >= _ROCM_LOCAL_KEEP:
+                return "part"
+        except OSError:
+            pass
+        return ""
+
+    for k in keys:
+        kind = _local(k)
+        if kind:
+            keep.append((k, kind))
+    if not keep:
+        return keys
+    k0, kind0 = keep[0]
+    if k0 == keys[0]:
+        if kind0 == "part":
+            try:
+                mb = os.path.getsize(
+                    os.path.join(wdir, want["torch"][k0][0] + ".part")) / 1048576
+                log(f"  本地已有断点 {mb:.1f}MB，接着续传（不重新开始）")
+            except OSError:
+                pass
+        return keys
+    log(f"沿用上次没下完的构建：{want['torch'][k0][0]}")
+    log("  （nightlies 每天出新构建；直接用最新会让本地断点作废，先下完这一个）")
+    rest = [k for k in keys if k not in [x for x, _ in keep]]
+    return [k for k, _ in keep] + rest
+
+
 def _rocm_wheels_from_index(index: str, py_tag: str = "",
-                            log=print) -> list | None:
+                            log=print, wdir: str | None = None) -> list | None:
     """直接从 AMD ROCm 的 PEP 503 索引解析 torch + torchvision 的 wheel 清单。
 
     为什么不能只靠 `_pip_report_wheels`：ROCm 源**没有 PEP 658 元数据文件**，
@@ -1462,6 +1518,7 @@ def _rocm_wheels_from_index(index: str, py_tag: str = "",
     # 选最新的 torch，再配同一次构建的 torchvision（同一 rocm 版本 + 日期最稳）
     keys = sorted(want["torch"], key=lambda k: (tuple(int(x) for x in
                     k[0].split(".") if x.isdigit()), k[1]), reverse=True)
+    keys = _prefer_local_build(keys, want, wdir, log)
     for key in keys:
         tv = want["torchvision"].get(key)
         if tv:
@@ -1525,7 +1582,7 @@ def _torch_post_check(python_exe: str, variant: str, log=print) -> bool:
 
 def install_torch(python_exe: str, variant: str, log=print,
                   mirror: str = PYPI_MIRRORS["官方"], wheels_dir: str | None = None,
-                  prog=None) -> bool:
+                  prog=None, control=None) -> bool:
     """按变体安装 torch 三件套。
     · 磁盘空间预检：cu 版需约 6GB（解压+安装），不足直接失败并明确提示
       （磁盘满会留下 0 字节 DLL → import 时报 WinError 193，事后极难排查）
@@ -1534,7 +1591,9 @@ def install_torch(python_exe: str, variant: str, log=print,
     · wheels_dir 存在匹配的本地 wheel 时用 --find-links 秒装（免 2.5GB 慢速下载）
     · 安装后 import 自检：pip 成功 ≠ 真的能用，损坏要当场抓住
     · ROCm 变体（2026-11-19，形如 "rocm-gfx1100"）：index 由 amd_rocm_index 决定，
-      没有国内镜像可用，只能走 AMD nightlies 直连 + 断点续传"""
+      没有国内镜像可用，只能走 AMD nightlies 直连 + 断点续传
+    · control（2026-12-03 客户问「这个没有做断点续传吗」）：暂停/取消信号，
+      只作用于下载阶段；叫停后不再回退 CPU 版（回退会真的把 CPU 包装上）"""
     rocm = is_rocm_variant(variant)
     # ROCm 的 torch + rocblas/miopen 比 CUDA 版还大（实测 3.5~5GB，解压后更多）
     need_gb = 3.0 if variant == "cpu" else (10.0 if rocm else 6.0)
@@ -1606,7 +1665,10 @@ def install_torch(python_exe: str, variant: str, log=print,
     #   配对 torch/torchvision），失败再退回 dry-run 解析。
     plan = None
     if rocm:
-        plan = _rocm_wheels_from_index(idx, _py_tag_of(python_exe), log)
+        # wdir 传进去：nightlies 每天滚动构建，文件名的日期跟着变。跨天重试时
+        # 若仍取「最新构建」，昨天下了 400MB 的 .part 就白扔了——客户看到的
+        # 就是「明明没下完，重开又从 0 开始」。本地已有断点就锁定那个构建。
+        plan = _rocm_wheels_from_index(idx, _py_tag_of(python_exe), log, wdir=wdir)
     if not plan:
         plan = _pip_report_wheels(python_exe, pkgs, idx, log)
     if rocm:
@@ -1619,7 +1681,10 @@ def install_torch(python_exe: str, variant: str, log=print,
         wheel_paths = []
         for fname, url, sha in plan:
             dest = os.path.join(wdir, fname)
-            if os.path.isfile(dest) and sha and _sha256_of(dest) == sha:
+            # 完整文件直接复用：dest 只会在「大小校验通过」后才由 .part 改名而来
+            # （见 download_multi），所以存在即为完整。ROCm 源不提供 sha256，
+            # 原来 `sha and ...` 会把下好的 638MB 判成不可用、重下一遍。
+            if os.path.isfile(dest) and (not sha or _sha256_of(dest) == sha):
                 log(f"复用本地 wheel：{fname}")
             else:
                 # 源顺序：官方 → 阿里（平铺镜像，最新）→ 上交（301→s3，Range 保留）→ 腾讯
@@ -1638,7 +1703,17 @@ def install_torch(python_exe: str, variant: str, log=print,
                             f"https://mirrors.cloud.tencent.com/pytorch-wheels/"
                             f"whl/{variant}/{_pkg}/{fname}"]
                 log(f"预下载 wheel：{fname}（断点续传+多源）")
-                if not download_multi(srcs, dest, log=log, expected_sha=sha or None):
+                _pos_hint = ""
+                _part = dest + ".part"
+                try:
+                    if os.path.isfile(_part) and os.path.getsize(_part) > 0:
+                        _pos_hint = f"，本地已有断点 {os.path.getsize(_part) / 1048576:.1f}MB，接着下"
+                except OSError:
+                    _pos_hint = ""
+                if _pos_hint:
+                    log(f"  续传{_pos_hint.split('，', 1)[-1]}")
+                if not download_multi(srcs, dest, log=log, expected_sha=sha or None,
+                                      control=control):
                     log(f"❌ {fname} 多源下载失败")
                     return False
             wheel_paths.append(dest)
@@ -1673,7 +1748,8 @@ def install_torch(python_exe: str, variant: str, log=print,
 
 def install_torch_for_gpu(python_exe: str, mirror: str,
                           wheels_dir: str | None = None, log=print,
-                          prog=None, allow_fallback: bool = True) -> dict:
+                          prog=None, allow_fallback: bool = True,
+                          control=None) -> dict:
     """按本机显卡自动选变体并安装 torch（向导/环境页的统一入口）。
 
     2026-12-02：原先向导 _install_torch_step 与环境页修复项各自拿
@@ -1700,7 +1776,13 @@ def install_torch_for_gpu(python_exe: str, mirror: str,
             + ("，CUDA 包约 1.5~2.5GB，请耐心等待…" if variant != "cpu" else "…"))
 
     ok = install_torch(python_exe, variant, log=log, mirror=mirror,
-                       wheels_dir=wheels_dir, prog=prog)
+                       wheels_dir=wheels_dir, prog=prog, control=control)
+    if not ok and control is not None and control.stopped():
+        # 用户按了暂停/取消 → 这是「主动停下」，不是安装失败：
+        # 不能回退 CPU 版（那会真的装个 CPU 包，还烧掉刚下好的断点上下文）
+        log("已按要求停止（断点保留，下次接着下）")
+        return {"ok": False, "variant": variant, "gpu_ok": False,
+                "hip": "", "gpu": gpu, "rocm": bool(plan), "stopped": True}
     if not ok and variant != "cpu" and allow_fallback:
         kind = "ROCm" if plan else "CUDA"
         # 回退要出声：静默 CPU 回退会吞掉失败根因（2026-10-31 的教训）

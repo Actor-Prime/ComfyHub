@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from app import plugin_deps
 from app import dl_progress          # 进度行 → 命令行式单行进度条（纯函数，不依赖 Qt）
 from app import env_probe            # 加速后端（CUDA / ROCm）判定与文案（纯函数）
+from app.dl_control import DownloadControl   # 修复窗口的暂停 / 取消信号
 from app.ui.pages.comfyui_page import _FlowBox
 from app.i18n import T
 from app.tools import EnvBackup, Rescue
@@ -145,6 +146,10 @@ class FixDialog(QDialog):
     STAGES = ("准备", "清理旧包", "下载组件", "安装组件", "装后验证")
     # 修复还在跑的时候窗口被收起（「后台运行」/ 右上角 X）→ 通知页面提示去哪找回
     sig_hidden = Signal()
+    # 2026-12-03 客户问「这个没有做断点续传吗」：断点本来就有，但界面上既没有
+    # 暂停/取消，也没有任何「正在续传」的迹象。这里补按钮，由页面去 stop()。
+    sig_pause = Signal()
+    sig_cancel = Signal()
 
     def __init__(self, title, parent=None):
         super().__init__(parent)
@@ -194,6 +199,15 @@ class FixDialog(QDialog):
         self.pb.setTextVisible(False)
         self.pb.setFixedHeight(4)
         row.addWidget(self.pb, 1)
+        self.b_pause = QPushButton("暂停")
+        self.b_pause.setToolTip(
+            "停下下载，已下载的部分保留；点「继续修复」从断点接着下（不会从 0 开始）")
+        self.b_pause.clicked.connect(self._on_pause_clicked)
+        row.addWidget(self.b_pause)
+        self.b_cancel = QPushButton("取消")
+        self.b_cancel.setToolTip("停止并清理没下完的临时文件（下次从头下载）")
+        self.b_cancel.clicked.connect(self._on_cancel_clicked)
+        row.addWidget(self.b_cancel)
         self.b_close = QPushButton("后台运行")
         # 2026-12-03 客户反馈：点「后台运行」窗口关掉后就再也打不开了（找不到安装进度）。
         # 现在关窗只是隐藏（日志/进度都留在对象里），环境页顶部常驻「修复进度」入口。
@@ -203,10 +217,52 @@ class FixDialog(QDialog):
         row.addWidget(self.b_close)
         v.addLayout(row)
 
+    def _on_pause_clicked(self):
+        self.b_pause.setEnabled(False)
+        self.b_cancel.setEnabled(False)
+        self.lb_head.setText("正在暂停…（已下载的部分会保留）")
+        self.sig_pause.emit()
+
+    def _on_cancel_clicked(self):
+        r = QMessageBox.question(
+            self, "ComfyHub",
+            "取消下载？已下载的临时文件会被清理，下次需要从头下载。",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if r != QMessageBox.Yes:
+            return
+        self.b_pause.setEnabled(False)
+        self.b_cancel.setEnabled(False)
+        self.lb_head.setText("正在取消…")
+        self.sig_cancel.emit()
+
+    def mark_stopped(self, reason):
+        """线程已按请求停下（暂停/取消）：按钮收掉，说清楚进度还在不在"""
+        self._done = True
+        self.b_pause.setEnabled(False)
+        self.b_cancel.setEnabled(False)
+        if reason == "cancel":
+            self.lb_head.setText("已取消下载，临时文件已清理 —— 需要重新下载")
+            self.pb.setValue(0)
+            self.lb_pct.setText("0%")
+        else:
+            self.lb_head.setText("已暂停，断点已保留 —— 点「继续修复」接着下")
+        self.b_close.setText("关闭")
+
+    def reset_running(self):
+        """暂停后点「继续修复」：同一个窗口接着跑，之前的日志不清空"""
+        self._done = False
+        self.b_pause.setEnabled(True)
+        self.b_cancel.setEnabled(True)
+        self.b_close.setText("后台运行")
+        self.lb_head.setText("继续下载…")
+
     def set_stage(self, n):
         n = max(1, min(5, int(n)))
         self.lb_stage_num.setText(f"{n}/5")
         self.lb_stage_name.setText(self.STAGES[n - 1])
+        # 阶段 4/5 是 pip 安装与自检，没有可协作式停止的下载了
+        if not self._done:
+            self.b_pause.setEnabled(n <= 3)
 
     def set_progress(self, pct, detail=""):
         pct = max(0, min(100, int(pct)))
@@ -289,6 +345,9 @@ class FixDialog(QDialog):
 
     def finish(self, ok, msg):
         self._done = True
+        # 跑完了就别再让人点暂停/取消（点下去只会叫停一个已经结束的线程）
+        self.b_pause.setEnabled(False)
+        self.b_cancel.setEnabled(False)
         self.pb.setProperty("status", "ok" if ok else "fail")
         self.pb.style().unpolish(self.pb)
         self.pb.style().polish(self.pb)
@@ -313,17 +372,22 @@ class FixWorker(QThread):
     sig_stage = Signal(int)              # 阶段 1..5（准备/清理旧包/下载组件/安装组件/装后验证）
     sig_progress = Signal(int, str)      # 总进度百分比, 当前状态描述（动态）
     sig_done = Signal(int, bool, str)        # 索引, 是否成功, 结果说明
+    # 用户主动叫停（暂停/取消）：和「失败」必须分开，否则会弹「修复失败」
+    sig_stopped = Signal(int, str)           # 索引, "pause" / "cancel"
 
     # 各阶段起始百分比：下载占大头（8→78），安装/验证给固定带
     _STAGE_BASE = {1: 0, 2: 5, 3: 8, 4: 78, 5: 92}
     _DL_RE = re.compile(r"↓\s*([^:：]+?)\s*[:：]\s*([\d.]+)\s*/\s*([\d.]+)\s*MB\s*\((\d+)%\)")
 
-    def __init__(self, idx, kind, inst):
+    def __init__(self, idx, kind, inst, control=None):
         super().__init__()
         self.idx, self.kind, self.inst = idx, kind, inst
+        self.control = control      # app.dl_control.DownloadControl（暂停/取消）
+        self._wdir = ""             # 本次 wheel 落盘目录（取消时清 .part 用）
         self._stage = 0
         self._pct = 0
         self._files = {}          # 文件名 -> [总量MB, 已下MB]
+        self._dl_files = []       # 本次要下的 wheel 名（取消时按名删 .part）
 
     # ---------- 进度换算 ----------
     def _log(self, msg):
@@ -360,6 +424,11 @@ class FixWorker(QThread):
             self._set_stage(4)
         elif "自检" in m or m.startswith("✅ torch") or m.startswith("❌ torch"):
             self._set_stage(5)
+        # 预下载 wheel：torch-2.10.0+rocm7.14.0a...whl（断点续传+多源）
+        if "预下载 wheel：" in m:
+            fname = m.split("预下载 wheel：", 1)[-1].split("（", 1)[0].strip()
+            if fname and fname not in self._dl_files:
+                self._dl_files.append(fname)
         # 下载百分比：↓ 文件: 已下/总量 MB (p%)
         md = self._DL_RE.search(m)
         if md:
@@ -372,6 +441,27 @@ class FixWorker(QThread):
             if fname:
                 self._files.setdefault(fname, [1.0, 1.0])   # 秒复用记满格
                 self._emit_dl(fname)
+
+    def _purge_partials(self):
+        """取消下载：删掉本次 wheel 的 .part（暂停不删 —— 续传全靠它）
+
+        只删 `.part`，不删已经下完的 wheel：完整包是有价值的缓存，
+        下次「修复」直接复用，删了反而要重下几百 MB。
+        """
+        freed = 0
+        names = list(dict.fromkeys(list(self._dl_files) +
+                                   [k for k in self._files if k.endswith(".whl")]))
+        if not self._wdir:
+            return 0
+        for fname in names:
+            part = os.path.join(self._wdir, fname + ".part")
+            try:
+                if os.path.isfile(part):
+                    freed += os.path.getsize(part)
+                    os.remove(part)
+            except OSError:
+                pass
+        return freed
 
     def _emit_dl(self, cur=""):
         total = sum(s for s, _ in self._files.values()) or 1.0
@@ -401,10 +491,20 @@ class FixWorker(QThread):
                                            PYPI_MIRRORS)
                 # 2026-12-02：同向导 —— 按显卡选变体（AMD 走 ROCm），不再一律
                 # 拿 gpu.torch_variant（那字段只有 cu/cpu，AMD 永远 CPU 版）
+                self._wdir = os.path.join(tools_root(), "wheels")
                 info = install_torch_for_gpu(
                     self.inst.get("python_path", ""), PYPI_MIRRORS["官方"],
-                    wheels_dir=os.path.join(tools_root(), "wheels"),
-                    log=self._log)
+                    wheels_dir=self._wdir, log=self._log, control=self.control)
+                # 主动暂停/取消：不是失败，别走 sig_done 的「修复失败」分支
+                if self.control is not None and self.control.stopped():
+                    reason = self.control.reason or "pause"
+                    if reason == "cancel":
+                        freed = self._purge_partials()
+                        self._log(f"已取消，临时文件已清理（{freed / 1048576:.1f}MB）")
+                    else:
+                        self._log("已暂停，已下载的部分已保留（继续时会接着下）")
+                    self.sig_stopped.emit(self.idx, reason)
+                    return
                 variant = info.get("variant") or "cpu"
                 self.sig_done.emit(self.idx, bool(info.get("ok")), f"torch {variant}")
             else:
@@ -424,6 +524,9 @@ class EnvPage(QWidget):
         self.mainwin = mainwin
         self._worker = None
         self._task = None
+        self._ctl = None        # 本次修复的暂停/取消信号（DownloadControl）
+        self._paused = False    # 上次修复是「暂停」而非失败：入口按钮变成「继续修复」
+        self._last_fix = (None, "")     # (检测项索引, 修复类型)，供继续修复用
         self._build()
 
     def _inst(self):
@@ -596,6 +699,10 @@ class EnvPage(QWidget):
         客户点「后台运行」后窗口消失，找不到安装进度，只能干等或强退。
         现在窗口只 hide 不销毁，这个入口负责 show + 置顶。
         """
+        # 暂停态下这个按钮是「继续修复」：点它是重新起线程接着下，不只是打开窗口
+        if self._paused and not self._fixing:
+            self._resume_fix()
+            return
         dlg = getattr(self, "_fix_dlg", None)
         if dlg is None:
             self.b_fixview.setVisible(False)
@@ -634,6 +741,10 @@ class EnvPage(QWidget):
             # 会把环境装坏），只把进度窗口叫回来
             self._show_fix_dlg()
             return
+        if self._paused and self._last_fix[0] == idx:
+            # 上次是「暂停」而不是失败：再点修复 = 从断点接着下，别重开窗口丢日志
+            self._resume_fix()
+            return
         inst = self._inst()
         if not inst:
             QMessageBox.information(self, "ComfyHub", "请先添加实例")
@@ -644,24 +755,85 @@ class EnvPage(QWidget):
                 "该实例还没有配置 Python 路径，请先在「ComfyUI · 实例设置」里指定。")
             return
         self._fixing = True
+        self._paused = False
         self._fix_idx = idx
+        self._last_fix = (idx, kind)
+        self._ctl = DownloadControl()
         self.fix_btns[idx].setEnabled(False)
         self.rows[idx].setText("修复中…")
         # 进度窗口：pip 输出逐行灌进去，用户能看见走到哪一步
         self._fix_dlg = FixDialog(
             "正在修复：" + env_probe.fix_title(idx, self._backend), self)
         self._fix_dlg.sig_hidden.connect(self._on_fix_hidden)
+        self._fix_dlg.sig_pause.connect(lambda: self._stop_fix("pause"))
+        self._fix_dlg.sig_cancel.connect(lambda: self._stop_fix("cancel"))
         self._fix_dlg.show()
         self._set_fixview("⏳ " + T("修复进行中"))
-        w = FixWorker(idx, kind, inst)
-        w.sig_log.connect(self._fix_dlg.add)
+        self._launch_fix_worker(idx, kind, self._fix_dlg)
+
+    def _launch_fix_worker(self, idx, kind, dlg):
+        """起修复线程并接线（首次修复与「继续修复」共用）"""
+        w = FixWorker(idx, kind, self._inst(), control=self._ctl)
+        w.sig_log.connect(dlg.add)
         w.sig_log.connect(self._on_fix_log)
-        w.sig_stage.connect(self._fix_dlg.set_stage)
-        w.sig_progress.connect(self._fix_dlg.set_progress)
+        w.sig_stage.connect(dlg.set_stage)
+        w.sig_progress.connect(dlg.set_progress)
         w.sig_progress.connect(self._on_fix_progress)
         w.sig_done.connect(self._on_fix_done)
+        w.sig_stopped.connect(self._on_fix_stopped)
         swap_worker(self, "_fix_worker", w)
         w.start()   # 2026-11-09 修：漏了这行 → 线程永不启动，对话框永停「1/5 准备 0%」
+
+    def _stop_fix(self, reason):
+        """用户按了「暂停」/「取消」：只发协作式信号，不 terminate 线程"""
+        if not self._fixing or self._ctl is None:
+            return
+        self._ctl.stop(reason)
+
+    def _resume_fix(self):
+        """暂停后继续：同一个窗口、同一份日志，下载从断点接着走"""
+        if self._fixing:
+            return
+        idx, kind = self._last_fix
+        if idx is None:
+            return
+        if not self._inst():
+            return
+        self._paused = False
+        self._fixing = True
+        self._ctl = DownloadControl()
+        self.fix_btns[idx].setEnabled(False)
+        self.rows[idx].setText("修复中…")
+        dlg = getattr(self, "_fix_dlg", None)
+        if dlg is None:
+            dlg = FixDialog("正在修复：" + env_probe.fix_title(idx, self._backend),
+                            self)
+            dlg.sig_hidden.connect(self._on_fix_hidden)
+            dlg.sig_pause.connect(lambda: self._stop_fix("pause"))
+            dlg.sig_cancel.connect(lambda: self._stop_fix("cancel"))
+            self._fix_dlg = dlg
+        dlg.reset_running()
+        dlg.show()
+        dlg.raise_()
+        self._set_fixview("⏳ " + T("修复进行中"))
+        self._launch_fix_worker(idx, kind, dlg)
+
+    def _on_fix_stopped(self, idx, reason):
+        """线程按请求停下：这是「主动暂停/取消」，不能说成修复失败"""
+        self._fixing = False
+        self._fix_idx = None
+        self._paused = (reason == "pause")
+        dlg = getattr(self, "_fix_dlg", None)
+        if dlg is not None:
+            dlg.mark_stopped(reason)
+        if idx < len(self.fix_btns):
+            self.fix_btns[idx].setEnabled(True)
+        if reason == "pause":
+            self.rows[idx].setText("已暂停（断点已保留）")
+            self._set_fixview("▶ " + T("继续修复"))
+        else:
+            self.rows[idx].setText("已取消下载")
+            self._set_fixview("❌ " + T("修复已取消"), "danger")
 
     def _on_fix_log(self, text):
         # torch 要下几个 GB，把最后一行进度顶到状态标签上，用户能看见动静
@@ -675,6 +847,7 @@ class EnvPage(QWidget):
     def _on_fix_done(self, idx, ok, msg):
         self._fixing = False
         self._fix_idx = None
+        self._paused = False
         dlg = getattr(self, "_fix_dlg", None)
         visible = bool(dlg is not None and dlg.isVisible())
         if dlg is not None:

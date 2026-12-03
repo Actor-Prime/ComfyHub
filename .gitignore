@@ -129,3 +129,6 @@ tools/.PKGINFO
 
 # 「后台运行」后还能重新打开修复窗口（2026-12-03 客户反馈「打不开了」）
 !tests/test_fix_reopen.py
+
+# torch 下载的断点续传 + 暂停/取消（2026-12-03 客户问「这个没有做断点续传吗」）
+!tests/test_torch_resume.py

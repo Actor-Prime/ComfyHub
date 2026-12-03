@@ -1418,6 +1418,30 @@ EN_DICT = {
         "crash, reopening the app resumes from here too.",
     "已取消下载，临时文件已清理（%s）":
         "Download cancelled, partial file removed (%s)",
+    # 2026-12-03：修复窗口也能暂停/取消（客户问「这个没有做断点续传吗」）
+    "继续修复": "Resume fix",
+    "修复已取消": "Fix cancelled",
+    "已暂停（断点已保留）": "Paused (resume point kept)",
+    "已取消下载": "Download cancelled",
+    "正在暂停…（已下载的部分会保留）": "Pausing… (downloaded data is kept)",
+    "取消下载？已下载的临时文件会被清理，下次需要从头下载。":
+        "Cancel the download? The partial file will be deleted and the next "
+        "attempt starts from zero.",
+    "已取消下载，临时文件已清理 —— 需要重新下载":
+        "Download cancelled, partial file removed — it will download again from zero",
+    "已暂停，断点已保留 —— 点「继续修复」接着下":
+        "Paused, resume point kept — click “Resume fix” to continue",
+    "继续下载…": "Resuming…",
+    "停下下载，已下载的部分保留；点「继续修复」从断点接着下（不会从 0 开始）":
+        "Stop downloading but keep what's already here; “Resume fix” continues "
+        "from the breakpoint (not from zero)",
+    "停止并清理没下完的临时文件（下次从头下载）":
+        "Stop and delete the partial file (the next attempt starts from zero)",
+    "已暂停，已下载的部分已保留（继续时会接着下）":
+        "Paused — downloaded data kept; resuming continues from here",
+    "已取消，临时文件已清理（%s）": "Cancelled, partial file removed (%s)",
+    "已按要求停止（断点保留，下次接着下）":
+        "Stopped as requested (resume point kept, continues next time)",
     "删除未完成的下载（%s）？已下载的部分会清空，下次从头下载。":
         "Delete the unfinished download (%s)? What has been downloaded will be "
         "removed and the next attempt starts from zero.",
