@@ -784,7 +784,8 @@ class SetupWizard(QWizard):
         self.ed_proxy.setPlaceholderText("留空直连；GitHub 下载慢可填 https://ghproxy.net/ 等")
         form_opts.addRow("GitHub 代理:", self.ed_proxy)
 
-        self.ck_torch = QCheckBox("自动安装 PyTorch（按显卡自动选 CUDA/CPU 版，约 1.5~2.5GB）")
+        self.ck_torch = QCheckBox(
+            "自动安装 PyTorch（按显卡自动选 CUDA / ROCm / CPU 版，约 1.5~2.5GB）")
         self.ck_torch.setChecked(True)
         form_opts.addRow("", self.ck_torch)
 

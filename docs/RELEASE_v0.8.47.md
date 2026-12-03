@@ -1,10 +1,12 @@
 # ComfyHub v0.8.47
 
-这一版只改一件事：**修复窗口里的下载进度，从「每 2 秒刷一行」改成命令行那种单行进度条。**
+这一版是两条客户反馈：**修复窗口的下载进度不再刷屏**，**AMD 显卡不再被写成 CUDA**。
 
-## 客户场景
+---
 
-A 卡机器点「修复 PyTorch CUDA」，要下 608MB 的 ROCm torch wheel。客户截图里日志区是这样：
+# 一、下载进度改成命令行式单行刷新
+
+客户场景：A 卡机器点「修复 PyTorch」，要下 608MB 的 ROCm torch wheel。客户截图里日志区是这样：
 
 ```
 ↓ torch-2.10.0+rocm7.14.0a20260611-cp313-cp313-win_amd64.whl: 1.0/608.6 MB (0%)
@@ -57,3 +59,56 @@ A 卡机器点「修复 PyTorch CUDA」，要下 608MB 的 ROCm torch wheel。�
 
 另跑 `tests/test_llm_download_ctl.py`（52）、`tests/test_local_llm.py`（48）、
 `tests/test_comp_bar_visibility.py`（32）确认下载与组件卡片行为未被影响。
+
+---
+
+# 二、AMD 显卡显示 ROCm，不再显示 CUDA
+
+客户场景（同一台 AMD Radeon 780M 核显机器）：环境管理页整列写着「PyTorch CUDA」，
+显卡驱动项是红字「非 N 卡，暂用 CPU 模式」，可客户装的分明是
+`torch-2.10.0+rocm7.14.0a...-win_amd64.whl`，于是他直接问「AMD 的显卡应该是显示 ROCm，不是 CUDA」。
+
+## 为什么会这样
+
+ROCm 版 torch 在 Python 侧**把 HIP 伪装成 CUDA**：`torch.cuda.is_available()` 为真、
+`get_device_name(0)` 返回 AMD 卡名。原检测只看 `cuda.is_available()`，于是：
+
+- ROCm 环境被显示成「CUDA 可用（AMD Radeon 780M Graphics）」；
+- 检测项标题写死「PyTorch CUDA」，AMD 机器上怎么看怎么错；
+- 驱动项对非 N 卡一律判「非 N 卡，暂用 CPU 模式」——可 780M 明明有 ROCm 路径
+  （gfx1103 走 gfx1100 家族内核 + `HSA_OVERRIDE_GFX_VERSION`），等于把可用的加速藏起来。
+
+## 改后
+
+- **唯一判据是 torch 自己**：`torch.version.hip` 有版本号 = ROCm 版，`torch.version.cuda` 有版本号 = CUDA 版，
+  两者都空 = CPU 版。显卡厂商只决定「默认该叫什么」，装错版本照样如实报（AMD 机器上装 CUDA 版也会说 CUDA）；
+- 检测项标题/说明按后端换：AMD →「PyTorch ROCm · 检测 ROCm（HIP）是否可用 GPU 加速」，
+  N 卡 →「PyTorch CUDA」（原文案），都没认出来 →「PyTorch 加速」；
+- 检测结果：`ROCm 7.14.0a20260611 可用（AMD Radeon 780M Graphics）`；
+  CPU 版 torch 落在 AMD 机器上会明确写「是 CPU 版 → 可装 ROCm 版」，而不是含糊的「仅 CPU」；
+- 显卡驱动项按卡说话：
+  - AMD 官方支持（RX 7000/9000 等）→ 绿「ROCm 官方支持（gfx1100）→ 可装 rocm wheel」
+  - 780M 这类家族内核卡 → 绿「ROCm 可试（gfx1103 → gfx1100 家族内核，需实测）」
+  - RDNA2 及更早（Windows 无 ROCm）→ 红「gfx1030 不支持 Windows ROCm → DirectML / CPU 模式」
+  - 文案里**彻底删掉「非 N 卡」**这种以 NVIDIA 为默认视角的说法；
+- 修复窗口标题也跟着走：AMD 机器是「正在修复：PyTorch ROCm」；
+- 顺手修了 AI 环境摘要：原来只读 `version.py` 的 `cuda=`，AMD 机器的 ROCm 版被摘要成「CPU 版」，
+  现在读 `hip=` 并显示「torch 2.10.0（ROCm 7.14）」。
+
+## 不动安装逻辑
+
+变体选择早在 0.8.44/0.8.45 就按显卡走 `rocm_plan`（AMD → `rocm-gfx1100` 等），
+这次只改「显示出来的名字和判断文案」，装什么包、走哪个 index 一行没动。
+
+## 测试
+
+`tests/test_env_backend.py`（74 条）：后端判定（hip 优先、None/空串安全）、标题与说明文案、
+检测结果五种形态、显卡驱动状态七种卡型（含 780M 真实链路 `amd_arch_of → rocm_plan → driver_status`）、
+修复窗口标题、**检测线程的单行 `|` 解析**（ROCm / CUDA / CPU / 空输出四种输入，
+防空行被过滤导致字段错位）、环境页标题动态改名（切 AMD/切 N 卡/预置，其它项不许动、
+修复按钮仍绑索引 3）、ai_env 读 `hip=`。
+
+变异验证：把 `accel_backend` 改成忽略 hip → 8 条红；把 `_apply_backend` 改成空操作 → 5 条红。
+
+另跑 `tests/test_fix_start.py`（7/7，修复按钮接线）、`tests/test_dl_progress_bar.py`（104）、
+`tests/test_lang_switch.py`（10/10，新增词条双语往返一致）。

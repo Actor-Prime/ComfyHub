@@ -123,3 +123,6 @@ tools/.PKGINFO
 
 # 修复窗口下载进度改单行原地刷新（2026-12-03 客户反馈「0% 刷屏」）
 !tests/test_dl_progress_bar.py
+
+# AMD 显卡显示 ROCm 而不是 CUDA（2026-12-03 客户反馈「AMD 应该是 ROCm」）
+!tests/test_env_backend.py

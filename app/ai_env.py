@@ -49,7 +49,7 @@ def _torch_text(python_exe: str) -> str:
                       "Lib", "site-packages", "torch", "version.py")
     if not os.path.isfile(vp):
         return ""
-    ver, cuda = "", ""
+    ver, cuda, hip = "", "", ""
     try:
         with open(vp, encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -59,10 +59,17 @@ def _torch_text(python_exe: str) -> str:
                 elif not cuda and (s.startswith("cuda=") or s.startswith("cuda:")):
                     v = s.split("=", 1)[-1].strip().strip("\"'")
                     cuda = "" if v in ("None", "") else v
+                elif not hip and (s.startswith("hip=") or s.startswith("hip:")):
+                    # ROCm 版 torch 的 version.py 有 hip=、cuda= 是 None：
+                    # 不读这一个字段就会把 AMD 机器的 ROCm 版说成「CPU 版」
+                    v = s.split("=", 1)[-1].strip().strip("\"'")
+                    hip = "" if v in ("None", "") else v
     except Exception:
         return ""
     if not ver:
         return ""
+    if hip:
+        return f"torch {ver}（ROCm {hip}）"
     if cuda:
         return f"torch {ver}（CUDA {cuda}）"
     return f"torch {ver}（CPU 版）"

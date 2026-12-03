@@ -67,7 +67,7 @@ python main.py
 | 1/4 | 便携 Python 3.13（免安装版，自带 pip） | npmmirror（实测 7MB/s） |
 | 2/4 | ComfyUI 源码 | GitHub（可配 ghproxy 代理） |
 | 3/4 | pip 依赖 | 阿里云镜像 |
-| 4/4 | PyTorch 按显卡匹配 | N卡驱动≥580→cu130 / ≥525→cu126 / 无N卡→CPU |
+| 4/4 | PyTorch 按显卡匹配 | N卡驱动≥580→cu130 / ≥525→cu126 / A卡→ROCm（gfx 架构匹配，780M 走家族内核）/ 其余→CPU |
 
 - 支持断点续传，中断重跑不重来
 - 安装中按钮全锁定，防误触；失败可返回重试
@@ -92,7 +92,7 @@ python main.py
 
 ### 环境检测（7 项清单）
 
-GIT / Python / PyTorch / PyTorch CUDA / 显卡 / 显卡驱动 / CPU——后台逐项检测，绿徽章通过红徽章异常。
+GIT / Python / PyTorch / PyTorch CUDA 或 ROCm（按显卡命名）/ 显卡 / 显卡驱动 / CPU——后台逐项检测，绿徽章通过红徽章异常。
 
 ### 工作流智能安装
 

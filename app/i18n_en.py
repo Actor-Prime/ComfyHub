@@ -479,8 +479,8 @@ EN_DICT = {
     "解释器路径:": "Interpreter path:",
     "留空直连；GitHub 下载慢可填 https://ghproxy.net/ 等":
         "Empty = direct; if GitHub is slow use https://ghproxy.net/ etc.",
-    "自动安装 PyTorch（按显卡自动选 CUDA/CPU 版，约 1.5~2.5GB）":
-        "Install PyTorch automatically (CUDA/CPU picked by GPU, ~1.5–2.5GB)",
+    "自动安装 PyTorch（按显卡自动选 CUDA / ROCm / CPU 版，约 1.5~2.5GB）":
+        "Install PyTorch automatically (CUDA/ROCm/CPU picked by GPU, ~1.5–2.5GB)",
     "正在扫描，请稍候…": "Scanning, please wait…",
     "🔗 已选择跳过修复：点「仍要添加」直接注册（之后到主界面「依赖管理」再补）":
         "🔗 Repair skipped: click “Add anyway” to register (fix deps later in Dependencies)",
@@ -527,12 +527,22 @@ EN_DICT = {
     "检测 Git，插件安装/更新的基础设施": "Checks Git — required for plugin install/update",
     "管理当前实例的 Python 运行环境": "Manages the Python runtime of the current instance",
     "深度学习框架的版本检测": "Deep-learning framework version check",
+    "PyTorch CUDA": "PyTorch CUDA",
+    "PyTorch ROCm": "PyTorch ROCm",
+    "PyTorch 加速": "PyTorch acceleration",
+    "检测 CUDA 是否可用 GPU 加速": "Checks whether CUDA GPU acceleration is available",
+    "检测 ROCm（HIP）是否可用 GPU 加速":
+        "Checks whether ROCm (HIP) GPU acceleration is available",
     "检测 PyTorch 是否可用 GPU 加速": "Checks whether PyTorch can use GPU acceleration",
     "显卡": "GPU",
     "检测显卡型号与显存": "Checks GPU model and VRAM",
     "显卡驱动": "GPU driver",
     "检测驱动版本，判断支持的 CUDA 上限":
         "Checks the driver version to infer the max supported CUDA",
+    "检测驱动与 ROCm 状态，判断可用的加速后端":
+        "Checks the driver and ROCm state to pick the available backend",
+    "检测驱动版本，判断可用的加速后端":
+        "Checks the driver version to pick the available backend",
     "处理器 (CPU)": "CPU",
     "处理器型号": "CPU model",
 

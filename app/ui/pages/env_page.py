@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from app import plugin_deps
 from app import dl_progress          # 进度行 → 命令行式单行进度条（纯函数，不依赖 Qt）
+from app import env_probe            # 加速后端（CUDA / ROCm）判定与文案（纯函数）
 from app.ui.pages.comfyui_page import _FlowBox
 from app.i18n import T
 from app.tools import EnvBackup, Rescue
@@ -29,6 +30,7 @@ from app.ui.theme import card_table
 class DetectWorker(QThread):
     """逐项检测，每完成一项发一次信号 (索引, 状态文本, 是否OK)"""
     sig_item = Signal(int, str, bool)
+    sig_backend = Signal(str)   # 实际加速后端 rocm/cuda/cpu（决定第 3 项叫什么）
     sig_done = Signal()
 
     def __init__(self, inst):
@@ -56,40 +58,67 @@ class DetectWorker(QThread):
             self.sig_item.emit(1, (r.stdout or "?").strip(), True)
         else:
             self.sig_item.emit(1, "路径无效", False)
-        # 2/3 PyTorch + CUDA
-        torch_ver, cuda = "未安装", "未安装"
+        # 显卡信息先取（detect_gpu 有缓存，毫秒级）：第 3 项的文案与第 5 项都靠它。
+        # 拿不到就退化成 vendor="none"，不阻断后面的检测。
+        g = None
+        try:
+            from app.bootstrap import detect_gpu
+            g = detect_gpu()
+        except Exception:                       # noqa: BLE001
+            g = None
+        vendor = str(getattr(g, "vendor", "none") or "none")
+
+        # 2/3 PyTorch + 加速后端
+        # 2026-12-03 客户反馈（AMD 780M）：ROCm 版 torch 把 HIP 伪装成 CUDA，
+        # 只看 torch.cuda.is_available() 会把「ROCm 可用（AMD 卡）」写成
+        # 「CUDA 可用（AMD 卡）」。加了 torch.version.hip 才能如实区分；
+        # 单行 `|` 拼接输出，避免空行被下面的过滤逻辑吃掉导致字段错位。
+        torch_ver = "未安装"
+        usable, hip, cuda, dev = False, "", "", ""
         try:
             out = probe(
-                "import torch;print(torch.__version__)\n"
-                "print('yes' if torch.cuda.is_available() else 'no')\n"
-                "print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')\n",
+                "import torch;v=torch.version;"
+                "print('|'.join([torch.__version__,"
+                "str(getattr(v,'hip','') or ''),"
+                "str(getattr(v,'cuda','') or ''),"
+                "'1' if torch.cuda.is_available() else '0',"
+                "torch.cuda.get_device_name(0) if torch.cuda.is_available() else '']))",
                 timeout=180)
             lines = [l for l in out.splitlines() if l.strip()]
             if lines:
-                torch_ver = lines[0]
-                if lines[1] == "yes":
-                    cuda = f"CUDA 可用（{lines[2] if len(lines) > 2 else ''}）"
-                else:
-                    cuda = "仅 CPU"
+                p = (lines[-1] + "||||").split("|")
+                torch_ver = p[0].strip() or "未安装"
+                hip, cuda = p[1].strip(), p[2].strip()
+                usable = p[3].strip() == "1"
+                dev = p[4].strip()
+                if p[0].strip() == "未安装":
+                    torch_ver = "未安装"
+            backend = env_probe.accel_backend(hip, cuda)
+            if torch_ver == "未安装":
+                # 还没装 torch 时没有「实际后端」可言，标题按这台机器该装的走
+                # （AMD → PyTorch ROCm），否则会把预置好的标题又刷回通用名
+                backend = env_probe.backend_of_vendor(vendor)
+            self.sig_backend.emit(backend)
             self.sig_item.emit(2, torch_ver, torch_ver != "未安装")
-            self.sig_item.emit(3, cuda, "可用" in cuda)
+            self.sig_item.emit(
+                3, env_probe.accel_result(torch_ver, hip, cuda, dev, usable, vendor),
+                env_probe.accel_ok(usable))
         except Exception as e:
+            self.sig_backend.emit(env_probe.backend_of_vendor(vendor))
             self.sig_item.emit(2, f"检测失败: {type(e).__name__}", False)
             self.sig_item.emit(3, "-", False)
         # 4/5 显卡/驱动
         try:
-            from app.bootstrap import detect_gpu
-            g = detect_gpu()
-            if g.vendor == "nvidia":
+            if g is None:
+                self.sig_item.emit(4, "未检测到显卡", False)
+            elif g.vendor == "nvidia":
                 self.sig_item.emit(4, f"{g.name}（{g.vram_mb}MB）", True)
-                self.sig_item.emit(5, f"驱动 {g.driver} → 推荐写法 {g.torch_variant}",
-                                   g.driver >= 525)
             elif g.vendor:
                 self.sig_item.emit(4, g.name, True)
-                self.sig_item.emit(5, "非 N 卡，暂用 CPU 模式", False)
             else:
                 self.sig_item.emit(4, "未检测到显卡", False)
-                self.sig_item.emit(5, "-", False)
+            txt, ok = env_probe.driver_status(g)
+            self.sig_item.emit(5, txt, ok)
         except Exception as e:
             self.sig_item.emit(4, f"检测失败: {e}", False)
             self.sig_item.emit(5, "-", False)
@@ -419,17 +448,22 @@ class EnvPage(QWidget):
         self.rows = []   # (row_frame, state_label)
         # 第 3 项是「修复类型」：失败时该行右侧出现「修复」按钮，点了走 bootstrap
         # 的安装函数（None = 硬件/无需修复，不显示按钮）
+        # 2026-12-03 客户反馈（AMD 780M）：第 3 项原来写死「PyTorch CUDA」，
+        # AMD 机器上装的是 ROCm，标题/说明按实际后端动态换（见 _apply_backend）。
         CHECKS = [
             ("GIT", "检测 Git，插件安装/更新的基础设施", "git"),
             ("Python", "管理当前实例的 Python 运行环境", "python"),
             ("PyTorch", "深度学习框架的版本检测", None),
-            ("PyTorch CUDA", "检测 PyTorch 是否可用 GPU 加速", "torch"),
+            (env_probe.accel_title(env_probe.CPU), env_probe.accel_desc(env_probe.CPU), "torch"),
             ("显卡", "检测显卡型号与显存", None),
-            ("显卡驱动", "检测驱动版本，判断支持的 CUDA 上限", None),
+            ("显卡驱动", env_probe.driver_desc(""), None),
             ("处理器 (CPU)", "处理器型号", None),
         ]
         self._fix_kinds = [c[2] for c in CHECKS]
         self.fix_btns = []
+        self.row_titles = []      # 标题 label：第 3 项要按后端改名（CUDA / ROCm）
+        self.row_descs = []       # 说明 label：同上
+        self._backend = env_probe.CPU   # 当前识别的加速后端（修复窗口标题用）
         self._fixing = False      # 修复进行中：期间不重跑检测、不显示修复按钮
         self._fix_idx = None
         # 7 张检测卡：宽屏排两列（复用 comfyui_page 的 _FlowBox）。
@@ -446,6 +480,8 @@ class EnvPage(QWidget):
             left = QVBoxLayout()
             t = QLabel(name);  t.setObjectName("RowTitle")
             d = QLabel(desc);  d.setObjectName("RowDesc")
+            self.row_titles.append(t)
+            self.row_descs.append(d)
             left.addWidget(t)
             left.addWidget(d)
             h.addLayout(left, 1)
@@ -492,6 +528,30 @@ class EnvPage(QWidget):
             bt.setVisible(bool(not ok and self._fix_kinds[i] and not self._fixing))
             bt.setEnabled(True)
 
+    def _apply_backend(self, backend):
+        """按实际加速后端改第 3 项的标题/说明（AMD → PyTorch ROCm）
+
+        2026-12-03 客户反馈：AMD Radeon 780M 机器的检测名单里写着
+        「PyTorch CUDA」，而该机器只有 ROCm 一条路，客户直接指出「应该显示
+        ROCm，不是 CUDA」。标题只改这一项，索引不变（修复按钮绑的是索引）。
+        """
+        self._backend = str(backend or env_probe.CPU)
+        if len(self.row_titles) > 3:
+            self.row_titles[3].setText(T(env_probe.accel_title(self._backend)))
+            self.row_descs[3].setText(T(env_probe.accel_desc(self._backend)))
+
+    def _preset_titles(self):
+        """按显卡厂商预置第 3/5 项的标题与说明（检测结果回来后以实际后端为准）"""
+        try:
+            from app.bootstrap import detect_gpu
+            g = detect_gpu()
+        except Exception:                       # noqa: BLE001
+            return
+        vendor = str(getattr(g, "vendor", "") or "")
+        self._apply_backend(env_probe.backend_of_vendor(vendor))
+        if len(self.row_descs) > 5:
+            self.row_descs[5].setText(T(env_probe.driver_desc(vendor)))
+
     # ---------- 一键修复 ----------
     def _start_fix(self, idx, kind):
         """点「修复」→ 后台跑 bootstrap 的安装函数，进度刷到状态标签上"""
@@ -509,8 +569,8 @@ class EnvPage(QWidget):
         self.fix_btns[idx].setEnabled(False)
         self.rows[idx].setText("修复中…")
         # 进度窗口：pip 输出逐行灌进去，用户能看见走到哪一步
-        _names = {0: "GIT", 1: "Python", 3: "PyTorch CUDA"}
-        self._fix_dlg = FixDialog(f"正在修复：{_names.get(idx, '环境')}", self)
+        self._fix_dlg = FixDialog(
+            "正在修复：" + env_probe.fix_title(idx, self._backend), self)
         self._fix_dlg.show()
         w = FixWorker(idx, kind, inst)
         w.sig_log.connect(self._fix_dlg.add)
@@ -554,8 +614,12 @@ class EnvPage(QWidget):
             st.setProperty("state", "pend")
             st.style().unpolish(st)
             st.style().polish(st)
+        # 标题先按显卡厂商预置（AMD → PyTorch ROCm），探测出 torch 实际后端
+        # 后再由 sig_backend 校正（装有 CUDA 版的 AMD 机器以实际为准）
+        self._preset_titles()
         w = DetectWorker(inst)
         w.sig_item.connect(self._set_state)
+        w.sig_backend.connect(self._apply_backend)
         w.sig_done.connect(lambda: self.lb_inst.setText(
             f"{T('实例')}: {inst.get('name')} — {T('检测完成')} ✅"))
         swap_worker(self, "_worker", w)
@@ -564,6 +628,7 @@ class EnvPage(QWidget):
     def on_show(self):
         self.lb_inst.setText(
             f"{T('实例')}: {self._inst().get('name')}" if self._inst() else "（未选择实例）")
+        self._preset_titles()      # AMD 机器进页面就该看到「PyTorch ROCm」
         self._refresh_snapshots()
 
     def on_instance_changed(self):
