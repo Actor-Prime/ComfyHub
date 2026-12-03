@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
 )
 
 from app.i18n import T
-from app.config import _as_bool          # 宽松布尔：字符串 "false" 不能变 True
 from app.tools import ModelDownloader
 from app import instance as inst_lib
 from app import ui_state
@@ -96,6 +95,8 @@ class ModelsPage(QWidget):
         # 选装组件包入口（2026-12-03 客户反馈）：0.8.45 客户刚装完就在模型库顶部
         # 看到一张 28.2GB 的 MiniMax H3 下载卡，以为软件有问题/被塞了广告。
         # 改成标题行里一个低调 chip：默认不展开，想用视频模型的人才点开。
+        # 0.8.47：设置页那个「常显」开关删掉了（客户：用户需要会自己下），
+        # 这里就固定从隐藏起步，chip 只做本次会话的临时显隐。
         head.addSpacing(10)
         self.b_comp = QPushButton(T("选装组件"))
         self.b_comp.setObjectName("CatChip")      # 复用分类 chip 的浅色小样式
@@ -103,13 +104,6 @@ class ModelsPage(QWidget):
         self.b_comp.setFixedHeight(24)
         self.b_comp.setToolTip(T("MiniMax H3 低显存文生视频模型包（约 28.2 GB，"
                                  "选装；不装不影响正常出图）"))
-        # 别用 bool() 包一层（2026-12-03 QA 实测）：手改配置成字符串 "false" 时
-        # bool("false") 是 True → 按钮勾着、卡片却因为 sanitize 归一成 False 不出来。
-        # _as_bool 才是项目里统一的宽松布尔（bool 直传、"false"/"0"/"no" 为 False）
-        _show = _as_bool((self.cfg.get("settings") or {}).get("show_comp_packs",
-                                                            False))
-        # 先设勾选态再连信号：toggled 里要用到 self.comp_bar，此刻它还没建好
-        self.b_comp.setChecked(_show)
         head.addWidget(self.b_comp)
         head.addStretch()
         self.lb_inst = QLabel()
@@ -122,11 +116,11 @@ class ModelsPage(QWidget):
 
         # 组件包（2026-11-15）：一整套能跑起来的模型清单 + 一键下载。
         # 2026-12-03 起默认隐藏（客户反馈上述大卡片吓人），由标题行按钮控制；
-        # 是否常显的持久开关在设置页（show_comp_packs），保存后由设置页直接同步本按钮。
+        # 0.8.47 起没有「常显」选项了，每次都从隐藏起步。
         # parent 传 self（2026-12-03 QA 实测）：不传的话 QWidget 构造完 isWindow()
         # 为 True，靠后面的 addWidget 才被 reparent —— 那一瞬间是真正的顶层窗口，
-        # show_comp_packs=True 的用户启动时理论上会闪一帧原生浮窗。
-        self.comp_bar = ComponentBar(self._inst, self, visible_by_default=_show)
+        # 启动时会闪一帧原生浮窗。
+        self.comp_bar = ComponentBar(self._inst, self, visible_by_default=False)
         root.addWidget(self.comp_bar)
         self.b_comp.toggled.connect(self._on_comp_toggled)
 
@@ -316,10 +310,10 @@ class ModelsPage(QWidget):
             self._do_search()
 
     def _on_comp_toggled(self, on: bool):
-        """标题行按钮：本次会话内临时显隐（持久默认值在设置页）
+        """标题行按钮：本次会话内临时显隐（没有持久开关了）
 
-        故意不落盘（2026-12-03 客户反馈）：临时看一眼视频模型包不该顺手改掉
-        用户配置；要让「模型库顶部常显」就得去设置页勾。
+        故意不落盘（2026-12-03）：临时看一眼视频模型包不该顺手改用户配置；
+        0.8.47 起设置页的「常显」开关已删除，所以这里就是唯一入口。
         """
         self.comp_bar.setVisible(bool(on))
         if on:

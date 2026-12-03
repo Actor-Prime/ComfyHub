@@ -1357,10 +1357,7 @@ EN_DICT = {
     "MiniMax H3 低显存文生视频模型包（约 28.2 GB，选装；不装不影响正常出图）":
         "MiniMax H3 low-VRAM video pack (~28.2 GB, optional; not required for "
         "normal generation)",
-    "模型库顶部常显选装组件包（MiniMax H3 视频，28.2 GB）":
-        "Always show optional pack bar at the top of Models "
-        "(MiniMax H3 video, 28.2 GB)",
-    "模型库选装组件包": "Optional pack bar in Models",
+    # 「模型库顶部常显选装组件包」开关 0.8.47 已删（客户要求），对应译文一并移除
     "MiniMax H3 · W4A8 低显存文生视频":
         "MiniMax H3 · W4A8 low-VRAM text-to-video",
     "12GB 显存可跑，1344×768 一条约 150 秒（带音轨）。"

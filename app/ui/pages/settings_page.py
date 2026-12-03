@@ -382,9 +382,6 @@ class SettingsPage(QWidget):
             # 显卡监控栏（0.8.42 T02）；gpu_monitor_screen 是运行期键不收集
             # （UI 不编辑，st.update(pending) 不会覆盖它，先例 remote_output_dir）
             "gpu_monitor_enabled": bool(self.ck_gpu_mon.isChecked()),
-            # 模型库顶部常显选装组件包（2026-12-03）；_save 末尾会同步模型库
-            # 标题行按钮，所以保存即生效，不需要重启
-            "show_comp_packs": bool(self.ck_comp_bar.isChecked()),
             "ai_enabled": self.ck_ai.isChecked(),
             "ai_provider": str(self.cb_ai_provider.currentData() or "custom"),
             "ai_base_url": self.ed_ai_base.text().strip(),
@@ -608,13 +605,9 @@ class SettingsPage(QWidget):
         self.ck_gpu_mon.setChecked(bool(st.get("gpu_monitor_enabled", False)))
         f2.addRow("", self.ck_gpu_mon)
 
-        # 模型库顶部常显选装组件包（2026-12-03 客户反馈）：默认关 —— 模型库里只有
-        # 想跑 MiniMax H3 视频才需要那 28.2GB，新用户刚装完看到大卡片容易被吓到
-        # （以为软件出问题/被塞广告）。保存即生效（_save 里直接同步模型库按钮）。
-        self.ck_comp_bar = QCheckBox(
-            T("模型库顶部常显选装组件包（MiniMax H3 视频，28.2 GB）"))
-        self.ck_comp_bar.setChecked(bool(st.get("show_comp_packs", False)))
-        f2.addRow("", self.ck_comp_bar)
+        # 「模型库顶部常显选装组件包」开关 0.8.47 已删（客户：用户需要会自己下，
+        # 没必要搞这些）。组件包入口只剩模型库标题行的「选装组件」chip，
+        # 默认收起，不进配置。
         root.addWidget(g2)
 
         # ---- 自定义主题的显隐与初值 ----
@@ -1758,8 +1751,6 @@ class SettingsPage(QWidget):
         "hf_endpoint": "模型镜像端点",
         "tools_dir": "共享工具目录", "close_behavior": "关闭按钮行为",
         "gpu_monitor_enabled": "显卡监控栏",
-        # 模型库选装组件包常显（2026-12-03 客户反馈）
-        "show_comp_packs": "模型库选装组件包",
         "ai_enabled": "AI 接入", "ai_provider": "AI 服务商",
         "ai_base_url": "接口地址", "ai_api_key": "API Key",
         "ai_model": "模型名", "ai_think": "思考强度", "ai_max_tokens": "最大输出",
@@ -1834,14 +1825,6 @@ class SettingsPage(QWidget):
         _mirror.set_endpoint(new_hf)
         self._refresh_hf_label()
         self.sig_saved.emit()       # 主窗接到后重设 QSS + 背景层
-        # 立即生效（2026-12-03）：勾完不用重启就能看到顶部组件包出现/消失。
-        # 只改模型库标题行按钮的勾选态 —— 它的 toggled → _on_comp_toggled
-        # 那条路径本身不落盘（持久值已经由上面的 st.update 写好了），语义正好。
-        try:
-            self.mainwin.models_page.b_comp.setChecked(
-                bool(st.get("show_comp_packs")))
-        except Exception:          # 老主窗/测试替身没有 models_page 时静默
-            pass
         try:                        # 底栏给个即时反馈，省掉一次弹窗打扰
             import datetime as _dt
             self.lb_saved.setText(f"已保存 · {_dt.datetime.now():%H:%M:%S}")

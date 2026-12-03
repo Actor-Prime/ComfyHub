@@ -8,18 +8,19 @@
 
 改法（不动下载逻辑、不删功能）：
   · 模型库标题行加一个低调的「选装组件」chip（默认不勾）→ 本次会话临时显隐
-  · 设置页加持久开关 show_comp_packs（默认关）→ 下次打开模型库生效
+  · 设置页那个「常显」开关 **0.8.47 又删掉了**（客户：用户需要会自己下，
+    没必要搞这些）→ 组件包每次都从隐藏起步，配置里不再有 show_comp_packs
   · 隐藏时 refresh() 直接返回：不去扫模型目录（「刷新」不再白卡）
 
 覆盖：
   1. 老配置（无 show_comp_packs）→ 默认隐藏、按钮未勾
-  2. 点按钮 → 显示且勾上；再点 → 隐藏
-  3. 配置 show_comp_packs=True → 构造后即显示、按钮已勾
+  2. 点按钮 → 显示且勾上；再点 → 隐藏（不落盘）
+  3. 老配置残留 show_comp_packs=True → 不再生效，仍隐藏
   4. 隐藏时 refresh_stats() 不触发 component_packs.state（不扫盘）
-  5. 设置页：_collect_settings() 含 show_comp_packs(bool)，勾选后为 True
-  6. config 自愈：非 bool 值归一
-  7. QA 复查 R1/R3：字符串 "false" 不能当 True；comp_bar 构造即带 parent（不是顶层窗）
-  8. QA 复查 R2：设置页保存后**立即**同步模型库标题行按钮（不用重启）
+  5. 设置页：不再有 ck_comp_bar，_collect_settings() 不再含该键
+  6. config：默认配置没这个键，sanitize 也不再规范化它
+  7. QA 复查 R1/R3：字符串 "false" 当配置也不显示；comp_bar 构造即带 parent（不是顶层窗）
+  8. 保存设置不再同步模型库按钮（开关已删）
   9. QA 复查 R1 判别性护栏：构造返回那一刻就不是顶层窗口（spy 取样；事后直查无效，
      见 [9] 段注释 —— QA2 变异实测：去掉 parent 参数后 [7c]/[7d] 仍全绿）
 
@@ -156,47 +157,53 @@ def main():
         cp.state = real_state
     page.close()
 
-    # ---------- 3. 配置 True → 构造后即显示
-    print("\n[3] 配置 show_comp_packs=True → 默认显示")
+    # ---------- 3. 老配置残留 True 也不再生效（0.8.47 删掉「常显」开关）
+    print("\n[3] 老配置残留 show_comp_packs=True → 不再生效")
     cfg3 = {"settings": {"show_comp_packs": True}}
     page3 = ModelsPage(cfg3, FakeMain(root))
     page3.show()
     for _ in range(20):
         app.processEvents()
-    check("3a comp_bar 可见", page3.comp_bar.isVisible() is True,
+    check("3a comp_bar 仍隐藏（开关已删，键不再被读）",
+          page3.comp_bar.isVisible() is False,
           f"visible={page3.comp_bar.isVisible()}")
-    check("3b 按钮已勾选", page3.b_comp.isChecked() is True)
+    check("3b 按钮仍未勾选", page3.b_comp.isChecked() is False)
+    check("3c 老键原样留着（不清、不回写、不崩）",
+          cfg3["settings"].get("show_comp_packs") is True,
+          repr(cfg3["settings"].get("show_comp_packs")))
     page3.close()
 
-    # ---------- 5. 设置页开关
-    print("\n[5] 设置页 show_comp_packs 收集")
+    # ---------- 5. 设置页不再有「常显」开关
+    print("\n[5] 设置页：show_comp_packs 已移除")
     cfg5 = {"settings": {}}
     sp = SettingsPage(cfg5, FakeMain(root))
     got = sp._collect_settings()
-    check("5a _collect_settings 含 show_comp_packs 键", "show_comp_packs" in got,
-          str(sorted(got.keys()))[:120])
-    check("5b 默认值为 False 且是 bool",
-          got.get("show_comp_packs") is False, repr(got.get("show_comp_packs")))
-    sp.ck_comp_bar.setChecked(True)
-    got2 = sp._collect_settings()
-    check("5c 勾选后收集为 True 且是 bool",
-          got2.get("show_comp_packs") is True, repr(got2.get("show_comp_packs")))
-    check("5d 保存确认框有中文标签",
-          sp._SAVE_LABELS.get("show_comp_packs") == "模型库选装组件包",
-          str(sp._SAVE_LABELS.get("show_comp_packs")))
+    check("5a _collect_settings 不再含 show_comp_packs",
+          "show_comp_packs" not in got, str(sorted(got.keys()))[:160])
+    check("5b 设置页没有 ck_comp_bar 控件", not hasattr(sp, "ck_comp_bar"))
+    check("5c 保存确认框没有该标签",
+          "show_comp_packs" not in sp._SAVE_LABELS,
+          str([k for k in sp._SAVE_LABELS if "comp" in k]))
+    check("5d 设置页其它键照常收集（没删崩）",
+          got.get("close_behavior") in ("ask", "close", "minimize"),
+          repr(got.get("close_behavior")))
     sp.close()
 
-    # ---------- 6. config 自愈：非 bool 值归一（手改配置 "false" 不能变 True）
-    print("\n[6] config 自愈归一")
+    # ---------- 6. sanitize 不再碰这个键
+    print("\n[6] config 自愈不再规范化该键")
     from app import config as cfg_mod
     c = {"settings": {"show_comp_packs": "false"}}
     cfg_mod._sanitize_settings(c)
-    check('6a "false" → False', c["settings"]["show_comp_packs"] is False,
+    check('6a "false" 原样保留（不再改写）',
+          c["settings"]["show_comp_packs"] == "false",
           repr(c["settings"]["show_comp_packs"]))
     c2 = {"settings": {}}
     cfg_mod._sanitize_settings(c2)
-    check("6b 缺键补 False", c2["settings"].get("show_comp_packs") is False,
+    check("6b 不再补默认键", "show_comp_packs" not in c2["settings"],
           repr(c2["settings"].get("show_comp_packs")))
+    check("6c 默认配置里也没有这个键",
+          "show_comp_packs" not in cfg_mod._SETTINGS_DEFAULTS,
+          str([k for k in cfg_mod._SETTINGS_DEFAULTS if "comp" in k]))
 
     # ---------- 7. QA 复查 R1/R3
     print("\n[7] R3 字符串 \"false\" + R1 构造即带 parent")
@@ -216,8 +223,8 @@ def main():
           f"parent={type(page7.comp_bar.parent()).__name__}")
     page7.close()
 
-    # ---------- 8. QA 复查 R2：保存后立即同步（不重启）
-    print("\n[8] R2 设置页保存 → 模型库按钮立即同步")
+    # ---------- 8. 保存设置不再同步模型库按钮（开关已删）
+    print("\n[8] 保存设置不再碰模型库按钮")
     import app.ui.pages.settings_page as sp_mod
     from app.ui import changes_dialog as cd_mod
 
@@ -251,32 +258,28 @@ def main():
     cd_mod.confirm_changes = lambda *a, **k: True   # 跳过「本次将保存 X 处修改」
     sp_mod.save_config = lambda *_a, **_k: None     # 本测试不写盘
     try:
-        sp8.ck_comp_bar.setChecked(True)
         sp8._save()
-        check("8a 保存后模型库按钮被勾上（无需重启）",
-              fm2.models_page.b_comp.isChecked() is True)
-        check("8b 同时写进了配置 show_comp_packs=True",
-              cfg8["settings"].get("show_comp_packs") is True,
-              repr(cfg8["settings"].get("show_comp_packs")))
-        sp8.ck_comp_bar.setChecked(False)
-        sp8._save()
-        check("8c 取消勾选再保存 → 按钮同步取消",
+        check("8a 模型库按钮保持未勾（设置页不再动它）",
               fm2.models_page.b_comp.isChecked() is False)
+        check("8b 配置里不会冒出 show_comp_packs",
+              "show_comp_packs" not in cfg8["settings"],
+              repr(cfg8["settings"].get("show_comp_packs")))
+        check("8c 保存照常成功（配置有写入）",
+              bool(cfg8["settings"]), str(sorted(cfg8["settings"]))[:120])
     finally:
         cd_mod.confirm_changes = real_confirm
         sp_mod.save_config = real_save_cfg
         sp8.close()
 
-    # 8d：老主窗/测试替身没有 models_page 时不能炸（_save 里那段 try/except）
+    # 8d：老主窗/测试替身没有 models_page 时不能炸
     cfg8b = {"settings": {}}
     cfg_mod._sanitize_settings(cfg8b)
     sp8b = sp_mod.SettingsPage(cfg8b, FakeMain(root))     # 没有 models_page 属性
     cd_mod.confirm_changes = lambda *a, **k: True
     sp_mod.save_config = lambda *_a, **_k: None
     try:
-        sp8b.ck_comp_bar.setChecked(True)
         sp8b._save()
-        ok8d = cfg8b["settings"].get("show_comp_packs") is True
+        ok8d = "show_comp_packs" not in cfg8b["settings"]
     except Exception as e:                      # noqa: BLE001 —— 这里就是要它不抛
         ok8d = False
         print("    异常：%s: %s" % (type(e).__name__, e))
@@ -284,38 +287,7 @@ def main():
         cd_mod.confirm_changes = real_confirm
         sp_mod.save_config = real_save_cfg
         sp8b.close()
-    check("8d 无 models_page 的主窗不炸，配置照旧写入", ok8d)
-
-    # 8e/8f：接**真**模型库页走一遍（按钮 → toggled → _on_comp_toggled → 显隐）
-    cfg8c = {"settings": {}}
-    cfg_mod._sanitize_settings(cfg8c)
-    fm3 = FakeMain(root)
-    fm3.models_page = ModelsPage(cfg8c, fm3)
-    sp8c = sp_mod.SettingsPage(cfg8c, fm3)
-    cd_mod.confirm_changes = lambda *a, **k: True
-    sp_mod.save_config = lambda *_a, **_k: None
-    try:
-        sp8c.ck_comp_bar.setChecked(True)
-        sp8c._save()
-        for _ in range(10):
-            app.processEvents()
-        # 用 isHidden() 而不是 isVisible()：模型库页此刻不是当前页，
-        # 祖先不可见时 isVisible() 恒为 False，看不出「显式 show 过」
-        check("8e 真模型库页：保存后组件包被显式显示",
-              fm3.models_page.comp_bar.isHidden() is False,
-              f"hidden={fm3.models_page.comp_bar.isHidden()}")
-        sp8c.ck_comp_bar.setChecked(False)
-        sp8c._save()
-        for _ in range(10):
-            app.processEvents()
-        check("8f 真模型库页：取消勾选保存后组件包被隐藏",
-              fm3.models_page.comp_bar.isHidden() is True,
-              f"hidden={fm3.models_page.comp_bar.isHidden()}")
-    finally:
-        cd_mod.confirm_changes = real_confirm
-        sp_mod.save_config = real_save_cfg
-        sp8c.close()
-        fm3.models_page.close()
+    check("8d 无 models_page 的主窗不炸，也不会写这个键", ok8d)
 
     # ---------- 9. R1 判别性护栏：构造返回那一刻取样
     print("\n[9] R1 护栏：ComponentBar 构造返回那一刻已不是顶层窗口")

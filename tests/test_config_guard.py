@@ -35,8 +35,14 @@ def main():
     config.CONFIG_PATH = real + ".tmp_bom"
     try:
         cfg = config.load_config()
-        check("带 BOM 也能读回完整配置", cfg.get("settings", {}).get("theme") == "light"
-              and cfg.get("instances") == [{"id": "a"}], cfg.get("settings", {}).get("theme"))
+        # instances 会被 _sanitize_instance 补齐默认字段（0.8.x 起），
+        # 所以不能逐字比对整个 dict —— 只看「BOM 没让数据丢失」
+        insts = cfg.get("instances") or []
+        check("带 BOM 也能读回完整配置",
+              cfg.get("settings", {}).get("theme") == "light"
+              and len(insts) == 1 and insts[0].get("id") == "a",
+              (cfg.get("settings", {}).get("theme"),
+               [i.get("id") for i in insts]))
     finally:
         config.CONFIG_PATH = real
         os.remove(real + ".tmp_bom")
