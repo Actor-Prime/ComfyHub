@@ -5,7 +5,7 @@ import re
 import shutil
 
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QTextCursor
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
     QTableWidgetItem, QHeaderView, QMessageBox, QPlainTextEdit,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from app import plugin_deps
+from app import dl_progress          # 进度行 → 命令行式单行进度条（纯函数，不依赖 Qt）
 from app.ui.pages.comfyui_page import _FlowBox
 from app.i18n import T
 from app.tools import EnvBackup, Rescue
@@ -108,6 +109,9 @@ class FixDialog(QDialog):
     阶段（准备/清理旧包/下载组件/安装组件/装后验证）+ 真实百分比
     （解析下载器日志「↓ 文件: 已下/总量 MB (p%)」）+ 失败红/成功绿。
     阶段行按 i18n 铁律拆控件：静态前缀 + 动态序号 + 静态阶段名。
+    2026-12-03 客户反馈「下载进度 0% 刷屏」—— 进度行改单行原地刷新
+    （见 add()），渲染后的行仍保留 `↓ 文件名: 已下/总量 MB (p%)` 前缀，
+    因为 FixWorker._DL_RE / component_card 都在解析它。
     """
     STAGES = ("准备", "清理旧包", "下载组件", "安装组件", "装后验证")
 
@@ -116,6 +120,11 @@ class FixDialog(QDialog):
         self.setWindowTitle(title)
         self.setWindowModality(Qt.NonModal)
         self.resize(760, 430)
+        # 2026-12-03 客户反馈「下载进度 0% 刷屏」：进度行从「每 2 秒追加一行」
+        # 改成「单行原地刷新」，靠这个 tracker 算进度条/速度/ETA
+        self._tracker = dl_progress.ProgressTracker()
+        self._last_is_prog = False       # 日志最后一行是不是进度行
+        self._prog_name = ""             # 那一行属于哪个文件（换文件必须新起一行）
         v = QVBoxLayout(self)
         v.setContentsMargins(16, 14, 16, 12)
         v.setSpacing(10)
@@ -172,12 +181,65 @@ class FixDialog(QDialog):
             self.lb_head.setText(str(detail)[:150])
 
     def add(self, text):
+        """往日志区写一行（2026-12-03 客户反馈后改：进度行原地刷新）
+
+        客户截图：608MB 的 ROCm torch wheel 从 1.0MB 到 2.0MB 全是 (0%)，
+        每 2 秒追加一行，几分钟刷几十行 —— 看着像卡死，实际在正常下载。
+        现在改成命令行那种单行原地刷新：
+
+          ↓ torch-...whl: 12.3/608.6 MB (2%) [██░░░░░░░░░░░░░░░░] 5.2 MB/s ETA 01:54
+
+        前缀 `↓ 文件名: 已下/总量 MB (p%)` **一个字都没动**，
+        因为 FixWorker._DL_RE / component_card._on_log / FixWorker._track
+        三处都在正则解析它（动了就会连带把修复窗口的总体百分比打坏）。
+        """
         text = (text or "").rstrip()
+        # QPlainTextEdit 不认 \r（不会回到行首覆盖），有人想用 \r 模拟原地刷新
+        # 只会得到一串看不见的怪字符，这里直接抹掉。
+        text = text.replace("\r", "")
         if not text:
             return
-        self.log.appendPlainText(text)
+        info = dl_progress.parse_line(text)
+        if info is not None:
+            line = self._tracker.update(info["name"], info["cur"],
+                                       info["total"], info["pct"])
+            # 上一行也是进度行、且还是同一个文件 → 覆盖它，而不是再追加一行
+            if self._last_is_prog and self._prog_name == info["name"]:
+                self._rewrite_last_line(line)
+            else:
+                self.log.appendPlainText(line)
+            self._last_is_prog = True
+            self._prog_name = info["name"]
+        else:
+            self.log.appendPlainText(text)
+            # 中间夹了普通输出 → 同名文件的进度再次出现时新起一行，
+            # 不能把用户刚看到的「正在安装…」之类的正常输出盖掉
+            self._last_is_prog = False
+            self._prog_name = ""
         sb = self.log.verticalScrollBar()
         sb.setValue(sb.maximum())
+
+    def _rewrite_last_line(self, new_text):
+        """把日志最后一行原地替换成 new_text（单行原地刷新）
+
+        注意 appendPlainText 的两种历史行为：QPlainTextEdit 新建时自带一个空
+        block，第一条 appendPlainText 会**填满**它（实测 PySide6 6.x：blockCount
+        不增加，末尾也不会多留空 block）；但换 Qt 版本后可能变成「末尾多一个空
+        block」。所以这里先判空：最后 block 是空的就改替换它上面那个，
+        否则原地刷新会刷到一个看不见的空行上（用户会以为进度停了）。
+        """
+        doc = self.log.document()
+        block = doc.lastBlock()
+        if not block.text() and block.previous().isValid():
+            block = block.previous()
+        start = block.position()
+        end = doc.characterCount() - 1     # 文档末尾（末 block 分隔符不算字符）
+        if end < start:
+            end = start + len(block.text())
+        cur = QTextCursor(doc)
+        cur.setPosition(start)
+        cur.setPosition(end, QTextCursor.KeepAnchor)
+        cur.insertText(new_text)
 
     def finish(self, ok, msg):
         self.pb.setProperty("status", "ok" if ok else "fail")
