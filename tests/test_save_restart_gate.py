@@ -166,3 +166,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+    sys.stdout.flush()
+    os._exit(0)      # 收尾有 QThread 存活，正常退出会 abort（127）

@@ -106,6 +106,9 @@ try:
           page.ed_tools.text())
     # 相对路径被拦截：保存后配置不变
     page.ed_tools.setText("rel\\path")
+    # 保存会先弹「确认改动」模态框，无头环境直接放行
+    from app.ui import changes_dialog as _cd    # noqa: E402
+    _cd.confirm_changes = lambda *a, **k: True
     page._save()
     check("相对路径拦截不保存",
           load_config()["settings"].get("tools_dir") == custom)

@@ -19,6 +19,9 @@ from PySide6.QtWidgets import QApplication, QMessageBox   # noqa: E402
 
 # 弹窗拦截（_save 里的提示框会阻塞离屏测试）
 QMessageBox.information = staticmethod(lambda *a, **k: None)
+# 保存确认框要放行，否则 _save() 直接返回不写盘
+from app.ui import changes_dialog as _cd    # noqa: E402
+_cd.confirm_changes = lambda *a, **k: True
 
 qapp = QApplication(sys.argv[:1])
 from app.ui.main_window import MainWindow                  # noqa: E402
@@ -83,6 +86,9 @@ try:
     check("无全局自定义参数框", not hasattr(p, "ed_global_extra"))
 
     print("\n=== 2. 保存时清理旧配置残留 ===")
+    # 2026-11-06 起保存改成「只存真改动」：界面没动过直接返回，清理那段永远
+    # 走不到，所以先造一处真改动，再验证旧残留被清
+    p.ed_extra.setText("--preview-method none")
     p._save()                                      # 弹窗已拦截
     cfg2 = load_config()
     st = cfg2["settings"]

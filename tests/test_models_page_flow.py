@@ -57,18 +57,32 @@ def pump(n=30):
         app.processEvents()
 
 
-# 配置文件指向测试实例
+# 配置文件：全程用临时文件，绝不碰用户真实配置（0.8.47 旧账清理）
+# 旧写法是先 copy 真实 CONFIG_PATH 再覆盖写回，两个问题：
+#   ① 机器上还没有 config.json 时（全新环境 / 临时 APPDATA）copy2 直接
+#      FileNotFoundError，测试根本跑不起来；
+#   ② 中途异常退出会把用户的真实配置留在「只有测试实例」的状态。
+# 改成：把 CONFIG_PATH 指向临时目录后全流程重定向，结束时还原模块属性。
 import json  # noqa: E402
+import tempfile  # noqa: E402
 from app import config as cfgmod  # noqa: E402
 
-REAL_CFG = cfgmod.CONFIG_PATH
-BAK = REAL_CFG + ".flow_bak"
-shutil.copy2(REAL_CFG, BAK)
-cfg = json.load(open(REAL_CFG, encoding="utf-8"))
+_SRC_CFG = cfgmod.CONFIG_PATH
+_TMP_CFG_DIR = tempfile.mkdtemp(prefix="cbf_flow_")
+_TMP_CFG = os.path.join(_TMP_CFG_DIR, "config.json")
+if os.path.isfile(_SRC_CFG):
+    shutil.copy2(_SRC_CFG, _TMP_CFG)     # 只为继承主题等设置，不回写
+    try:
+        cfg = json.load(open(_TMP_CFG, encoding="utf-8"))
+    except (OSError, ValueError):
+        cfg = {"version": 1, "instances": [], "settings": {}}
+else:
+    cfg = {"version": 1, "instances": [], "settings": {}}
 cfg["instances"] = [{"id": "inst_flow", "name": "闭环测试实例", "comfyui_path": COMFY,
                      "python_path": sys.executable, "port": 8199}]
 cfg["last_instance_id"] = "inst_flow"
-json.dump(cfg, open(REAL_CFG, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+json.dump(cfg, open(_TMP_CFG, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+cfgmod.CONFIG_PATH = _TMP_CFG
 
 from app.ui.theme import apply_theme          # noqa: E402
 from app.ui.main_window import MainWindow     # noqa: E402
@@ -157,7 +171,8 @@ try:
     pump()
     chk("9 无实例时刷新不炸（空态）", page.tb.rowCount() >= 0, f"行数={page.tb.rowCount()}")
 finally:
-    shutil.move(BAK, REAL_CFG)
+    cfgmod.CONFIG_PATH = _SRC_CFG          # 还原模块属性，别污染后续用例
+    shutil.rmtree(_TMP_CFG_DIR, ignore_errors=True)
     for p in (TEST_PATH, SRC):
         try:
             os.remove(p)

@@ -294,9 +294,15 @@ def write_constraints(installed: dict, dst: str, extra_blocks: dict = None) -> s
 
 def install_args(req_path: str, constraints_path: str, mirror: str = "") -> list:
     """pip install 参数（-c 约束、只在不必要时才升级）"""
+    # 弱网重试（0.8.47 旧账清理）：pip 默认 --retries 5 但单次 --timeout 只有
+    # 15 秒。国内拉 PyPI / GitHub 上的大 wheel，15 秒等不到第一个字节就
+    # ReadTimeoutError 重来，5 次全烧完也就是 75 秒的无效等待，客户看到的就是
+    # 「安装组件失败」。把单次超时放到 30 秒并显式声明重试次数，比让用户
+    # 连点三次「重试」划算得多。这两个参数不影响正常网速下的行为。
     args = ["install", "-r", req_path, "-c", constraints_path,
             "--upgrade-strategy", "only-if-needed",
-            "--disable-pip-version-check", "--no-input"]
+            "--disable-pip-version-check", "--no-input",
+            "--retries", "5", "--timeout", "30"]
     if mirror:
         args += ["-i", mirror, "--trusted-host", _host(mirror)]
     return args

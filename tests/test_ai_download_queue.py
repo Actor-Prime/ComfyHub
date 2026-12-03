@@ -194,7 +194,10 @@ try:
           "⬇" in win.statusBar().currentMessage(), win.statusBar().currentMessage())
 finally:
     model_store.download_file = _real_dl
-    win.close()
+    # 无头：close_behavior=ask 会弹模态框卡住
+    win.cfg.setdefault("settings", {})["close_behavior"] = "close"
+    win._quit_direct = True
+    win.hide()
 
 print(f"\nPASS {PASS} / FAIL {FAIL}")
 sys.exit(1 if FAIL else 0)

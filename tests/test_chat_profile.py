@@ -233,7 +233,7 @@ def main():
             _pin_bottom=lambda *a, **k: None,
             _greet=lambda: None, _update_session_btn=lambda: None,
             _refresh_atts=lambda: None,
-            _user_bubble=lambda t: None, _ai_card=lambda t: None)
+            _user_bubble=lambda t, ts=0: None, _ai_card=lambda t: None)
         ai_page.AiPage._open_chat(opened2, cid5)
         check("切会话清空待发附件", opened2._atts == [], f"{opened2._atts}")
         cid3 = ai_chat_store.new_id()
@@ -249,7 +249,7 @@ def main():
             _greet=lambda: opened_bits.append("greet"),
             _update_session_btn=lambda: None,
             _refresh_atts=lambda: None,
-            _user_bubble=lambda t: None, _ai_card=lambda t: None)
+            _user_bubble=lambda t, ts=0: None, _ai_card=lambda t: None)
         opened_bits = []
         ai_page.AiPage._open_chat(opened, cid3)
         check("切会话后 profile 换新", opened._profile.get("topic") == "Qwen 生图",

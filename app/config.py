@@ -207,6 +207,15 @@ def load_config() -> dict:
             st["_ai_key_locked"] = plain is None     # 供界面提示"密钥无法解密"
         elif isinstance(st, dict) and str(st.get("ai_api_key") or "").strip():
             cfg["_migrate_key"] = True               # 旧配置明文 → 下次保存时加密
+        # AI 模型配置库里的 Key 同等待遇（0.8.47）：库里可能同时存着三四个
+        # 服务商的 Key，明文落盘就是四份泄露面。解不开就留空（界面会提示重填），
+        # 绝不把密文当 Key 发出去。
+        if isinstance(st, dict):
+            for p in (st.get("ai_profiles") or []):
+                if not isinstance(p, dict):
+                    continue
+                if secret_store.is_encrypted(p.get("api_key") or ""):
+                    p["api_key"] = secret_store.unprotect(p["api_key"]) or ""
     except Exception:
         pass
     # 用户删光实例后保持为空（显示"（无实例）"占位），不再自动生成
@@ -452,6 +461,14 @@ def save_config(cfg: dict) -> None:
             key = st.get("ai_api_key")
             if key:
                 st["ai_api_key"] = secret_store.protect(str(key))
+            # AI 模型配置库的 Key 一并加密（0.8.47）：库里每条都是不同服务商的
+            # 真 Key，漏一条就是漏一把。已加密的不重复包（protect 幂等也靠这层判断）。
+            for p in (st.get("ai_profiles") or []):
+                if not isinstance(p, dict):
+                    continue
+                v = p.get("api_key")
+                if v and not secret_store.is_encrypted(str(v)):
+                    p["api_key"] = secret_store.protect(str(v))
         # 远程实例的 token / 密码同等待遇（2026-11-23，0.8.39）
         for inst in out.get("instances") or []:
             if not isinstance(inst, dict):

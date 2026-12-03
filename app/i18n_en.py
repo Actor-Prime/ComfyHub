@@ -2017,6 +2017,115 @@ EN_DICT = {
         "(running instances are stopped first):",
     "已删除": "Deleted",
     "暂无日志": "No log yet",
+    # ---------- 0.8.47 AI 模型配置库（列表 + 添加模型弹窗） ----------
+    "已保存的模型": "Saved models",
+    "+ 添加模型": "+ Add model",
+    "添加模型": "Add model",
+    "编辑模型": "Edit model",
+    "使用中": "In use",
+    "能力：": "Capabilities: ",
+    "不适合使用": "not usable",
+    "该模型不适合使用": "This model is not suitable",
+    "该模型不适合使用（缺 %s）": "Not suitable (missing %s)",
+    "该模型不适合使用：不支持 %s": "Not suitable: no %s support",
+    "检测发现这个模型不支持：": "This model does not support: ",
+    "仍然保存": "Save anyway",
+    "换个模型": "Pick another model",
+    "至少要保留一个模型配置": "Keep at least one model profile",
+    "删除模型配置": "Delete model profile",
+    "确定删除「%s」？\n只删这条配置，不会动服务商那边的 Key。":
+        "Delete \u201c%s\u201d?\nOnly this profile is removed; the key on the "
+        "provider side stays untouched.",
+    "已切换到「%s」，点底部「保存设置」后生效":
+        "Switched to “%s”. Click Save at the bottom to apply.",
+    "已添加「%s」并设为当前，点底部保存后生效":
+        "Added “%s” and set it as active. Click Save to apply.",
+    "已更新「%s」，点底部保存后生效":
+        "Updated “%s”. Click Save to apply.",
+    "已删除当前使用的配置，自动切到「%s」":
+        "Removed the active profile; switched to “%s”.",
+    "已填入本地模型地址与模型名，点底部「保存设置」后生效":
+        "Local model address and name filled in. Click Save to apply.",
+    "供应商:": "Provider:",
+    "模型名称:": "Model name:",
+    "默认思考强度:": "Default thinking:",
+    "API Key:": "API Key:",
+    "API Key（加密后仅存本机）": "API Key (encrypted, stored locally)",
+    "模型名，如 mimo-v2.6-pro / deepseek-chat":
+        "Model id, e.g. mimo-v2.6-pro / deepseek-chat",
+    "测试连接": "Test connection",
+    "检测能力": "Check capabilities",
+    "实测该模型是否支持工具调用（MCP 的底座）与图片输入；"
+    "各发一条极短请求，几乎不消耗额度":
+        "Sends two tiny requests to verify tool calling (the base of MCP) and "
+        "image input. Costs almost no tokens.",
+    "先填接口地址与 API Key": "Fill in the endpoint and API key first",
+    "先填接口地址、API Key 与模型名":
+        "Fill in the endpoint, API key and model name first",
+    "正在测试连接…": "Testing connection…",
+    "连接正常，已拉取 %d 个可用模型": "Connected: %d models available",
+    "连接正常": "Connected",
+    "连接失败": "Connection failed",
+    "连接失败（详情见提示）": "Connection failed (see the notice)",
+    "正在检测模型能力（工具调用 / 识图）…":
+        "Checking capabilities (tool calling / vision)…",
+    "能力检测通过": "Capability check passed",
+    "还差几项": "A few fields are missing",
+    "请填写：": "Please fill in: ",
+    "还没检测模型能力": "Capabilities not checked yet",
+    "还没检测这个模型是否支持工具调用（MCP）与识图。\n"
+    "现在检测吗？大约多花 20 秒、消耗几十个 token。":
+        "This model has not been checked for tool calling (MCP) and vision "
+        "support.\nCheck now? Takes about 20 seconds and a few dozen tokens.",
+    "ComfyHub 的 AI 功能需要工具调用（MCP 的底座），识图用于看截图排错。"
+    "缺这些能力时部分功能会失效。":
+        "ComfyHub's AI features need tool calling (the base of MCP), and "
+        "vision for reading screenshots. Without them some features break.",
+    # ---------- 0.8.47 工具台启动前实例检查 ----------
+    "实例未运行": "Instance not running",
+    "工具台「%s」依赖 ComfyUI 实例「%s」，但它现在没有运行。":
+        "The toolbench \u201c%s\u201d depends on ComfyUI instance \u201c%s\u201d, "
+        "which is not running.",
+    "直接启动工具台的话，网页能打开，但出图会全部失败。":
+        "If you start the toolbench now, the page opens but every "
+        "generation will fail.",
+    "启动实例并继续": "Start instance and continue",
+    "只启工具台": "Start toolbench only",
+    "已跳过启动实例：工具台能打开，但出图会失败":
+        "Skipped starting the instance: the toolbench opens but "
+        "generation will fail",
+    # ---------- 0.8.47 工具台打包 .cbench（导出 / 导入） ----------
+    "重新打开修复进度窗口（后台安装仍在继续）":
+        "Reopen the repair progress window (the background install is still "
+        "running)",
+    "打包软件日志、ComfyUI 输出、插件与组件状态（已脱敏），"
+    "出问题时把这个 zip 发给开发者":
+        "Bundle app logs, ComfyUI output, plugin and component status "
+        "(anonymized). Send this zip to the developer if something goes wrong.",
+    "导出": "Export",
+    "导出工作台": "Export toolbench",
+    "导出失败": "Export failed",
+    "打包成 .cbench 工作台包，可在别的电脑导入（含网页界面与绑定工作流）":
+        "Bundle this toolbench into a .cbench package that can be imported "
+        "on another PC (web UI and bound workflow included)",
+    "已导出 %d 个文件（%s KB）": "Exported %d files (%s KB)",
+    "从工作台包导入（.cbench）…": "Import from toolbench package (.cbench)\u2026",
+    "导入工作台包": "Import toolbench package",
+    "导入失败": "Import failed",
+    "导入": "Import",
+    "工作台包": "Toolbench package",
+    "名称：": "Name: ",
+    "工作流：": "Workflow: ",
+    "文件：": "Files: ",
+    "导出于：": "Exported: ",
+    "%d 个": "%d",
+    "（需要 %d 个模型）": " (%d models required)",
+    "绑定到哪个 ComfyUI 实例？": "Bind to which ComfyUI instance?",
+    "暂不绑定（导入后在卡片上再说）":
+        "Don't bind now (set it on the card later)",
+    "工作流与网页界面都在包里，导入后点「启动」即可打开。":
+        "The workflow and the web UI are inside the package. After importing, "
+        "click Start to open it.",
     # ---------- 0.8.42 T09 AI 生成对话框 ----------
     "描述": "Description",
     "描述一句话你想做的工具\u2026":

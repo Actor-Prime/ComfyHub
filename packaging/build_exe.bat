@@ -73,6 +73,15 @@ if errorlevel 1 (
 echo [3/3] 整理产物...
 if not exist dist\ComfyHub\assets mkdir dist\ComfyHub\assets
 copy /y assets\icon.ico dist\ComfyHub\assets\ > nul
+rem Ship release notes next to the exe (0.8.47). app\whats_new.py looks for
+rem <exe dir>\docs first, then sys._MEIPASS\docs, then the source tree -- the
+rem frozen app had none of them, so "What's new" was permanently empty and the
+rem only way to read release notes was the online fallback. Copy just *.md and
+rem *.txt: docs\ also holds ~7.7 MB of screenshots and comparison PNGs that
+rem have nothing to do with the runtime.
+if not exist dist\ComfyHub\docs mkdir dist\ComfyHub\docs
+copy /y docs\*.md dist\ComfyHub\docs\ > nul
+copy /y docs\*.txt dist\ComfyHub\docs\ > nul
 .venv_build\Scripts\python.exe -c "import shutil; shutil.make_archive('dist/ComfyHub-portable', 'zip', 'dist', 'ComfyHub')"
 
 echo.

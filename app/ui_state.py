@@ -80,6 +80,9 @@ def _migrate_once() -> None:
                 return      # 落盘失败 → 保留注册表里的值，下次再试
         old.clear()
         old.sync()
+        # 必须先把 QSettings 句柄放掉：它还活着时 Windows 上 DeleteKey 会失败，
+        # 结果只删子键、留下一个空的发布者父键（test_ui_state 的 C 段抓到的就是这个）
+        del old
     except Exception:
         return
     _purge_legacy_registry()

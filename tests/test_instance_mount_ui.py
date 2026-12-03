@@ -40,6 +40,12 @@ class FakeProcs:
     def is_running(self, inst):
         return False
 
+    def is_own(self, inst):          # 0.8.47：页面用它区分「自己拉的进程」
+        return False
+
+    def running_pids(self):
+        return set()
+
     def get(self, inst):
         return None
 

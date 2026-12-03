@@ -78,6 +78,13 @@ def main():
     # 真实签名返回 2 元组（_try_all 里 ok, info = ...），桩必须同构，
     # 否则解包异常会走"验证执行失败"分支而不是通过分支
     bootstrap.verify_comfyui_runnable = lambda py, cp: (True, "可运行(fake)")
+    # 假实例目录没有 Python，向导会（正确地）走「缺 Python → 下一步：修复」分支；
+    # 本用例要验的是「验证通过后的终态」，所以解释器匹配也一起打桩
+    _orig_mp = wiz._match_pythons
+    def _fake_match(cands):
+        wiz._py_map = {c: [sys.executable] for c in cands}
+        return len(cands)
+    wiz._match_pythons = _fake_match
     try:
         # 直接驱动 _on_scan_done：候选=[fake_comfy] → existing 模式 → _begin_verify
         wiz._scan_seq = getattr(wiz, "_scan_seq", 0) + 1
@@ -101,6 +108,7 @@ def main():
               not fin(wiz).isVisibleTo(wiz))
     finally:
         bootstrap.verify_comfyui_runnable = real_verify
+        wiz._match_pythons = _orig_mp
 
     try:
         wiz.close()

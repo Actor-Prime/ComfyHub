@@ -159,12 +159,18 @@ def main():
                   page.lb_market_stat.text())
         finally:
             StatsWorker.run = orig_run
-        win.close()
+        # 无头环境：closeEvent 会弹「退出/最小化」模态框，直接放过
+        win.cfg.setdefault("settings", {})["close_behavior"] = "close"
+        win._quit_direct = True
+        win.hide()
     finally:
         store.stats_cache_path, urllib.request.urlopen = orig_path, orig_uo
 
     print(f"\n{PASS} ok, {FAIL} failed")
-    sys.exit(1 if FAIL else 0)
+    # 页面里还有 QThread 子对象，正常退出会报「Destroyed while thread
+    # is still running」并以 127 退出（看着像测试失败）。先 flush 再直接杀。
+    sys.stdout.flush(); sys.stderr.flush()
+    os._exit(1 if FAIL else 0)
 
 
 if __name__ == "__main__":

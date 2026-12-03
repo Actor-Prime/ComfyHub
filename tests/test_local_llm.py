@@ -211,4 +211,6 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # 收尾有 Qt 子对象存活，sys.exit 走析构链会段错误（139）
+    sys.stdout.flush()
+    os._exit(main())

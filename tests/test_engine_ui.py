@@ -123,6 +123,9 @@ try:
     # 2026-11-08：保存改成「只存真改动」——界面没动过直接提示「没有改动」不落盘，
     # 所以这里先制造一处真实改动（额外启动参数），再验证引擎字段与旧字段清理
     p.ed_extra.setText("--preview-method none")
+    # 无头环境里“确认修改”模态框会把进程卡死，直接放行
+    from app.ui import changes_dialog as _cd
+    _cd.confirm_changes = lambda *a, **k: True
     p._save()   # 弹窗已拦截
     cfg2 = load_config()
     io = next(i for i in cfg2["instances"] if i.get("id") == "inst_engold")

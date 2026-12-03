@@ -387,4 +387,6 @@ finally:
     page.hide()
 
 print(f"\n结果：PASS {PASS} / FAIL {FAIL}")
-sys.exit(1 if FAIL else 0)
+sys.stdout.flush()
+# 收尾时仍有 QThread 存活，解释器退出会 abort（127）→ 直接 _exit
+os._exit(1 if FAIL else 0)

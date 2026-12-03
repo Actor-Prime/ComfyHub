@@ -37,8 +37,21 @@ def pump(sec=0.2):
 
 
 class FakeProcs:
+    """进程管理器替身（0.8.47 补齐）
+
+    只实现 is_running / get 的时候，任何走到「这个实例是不是我们自己拉起的」
+    分支的代码都会 AttributeError —— 那条分支正是决定「停止」按钮能不能点的
+    地方（外部实例不能杀）。补上 is_own 才能覆盖到它。
+    """
+
     def is_running(self, inst):
         return False
+
+    def is_own(self, inst):
+        return False
+
+    def running_pids(self):
+        return set()
 
     def get(self, inst):
         return None

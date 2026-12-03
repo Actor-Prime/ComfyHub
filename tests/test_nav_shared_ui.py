@@ -197,7 +197,10 @@ def main():
               str(cfg["settings"]))
 
         win.cfg.setdefault("settings", {})["close_behavior"] = "close"
-        win.close()
+        # 无头环境：closeEvent 会弹「退出/最小化」模态框，直接放过
+        win.cfg.setdefault("settings", {})["close_behavior"] = "close"
+        win._quit_direct = True
+        win.hide()
     finally:
         ACFG.save_config, ACFG.load_config = real_save, real_load
         SP.save_config = real_save

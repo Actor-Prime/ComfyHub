@@ -30,9 +30,15 @@ import subprocess
 import sys
 import time
 
-import uiautomation as auto
-import win32gui
-import win32process
+# 本用例靠 UI Automation 驱动真实窗口（限制可见桌面 + pywin32），
+# 缺依赖时直接跳过，不要报成代码缺陷
+try:
+    import uiautomation as auto
+    import win32gui
+    import win32process
+except ImportError as _e:
+    print("SKIP: 需要 pywin32 + uiautomation 与可见桌面（%s）" % _e)
+    raise SystemExit(0)
 
 AP = argparse.ArgumentParser()
 AP.add_argument("--exe", default=r"F:\ComfyHub\dist\ComfyHub\ComfyHub.exe")

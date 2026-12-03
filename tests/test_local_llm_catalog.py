@@ -293,4 +293,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # 收尾时仍有 Qt 子对象存活，sys.exit 走析构链会段错误（139）——
+    # 结果已经 flush，直接 _exit 绕过清理
+    sys.stdout.flush()
+    os._exit(main())

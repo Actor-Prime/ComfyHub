@@ -154,4 +154,5 @@ print(f"结果：{passed}/{len(res)} 通过")
 for n, ok, d in res:
     if not ok:
         print(f"  ❌ {n}  [{d}]")
-sys.exit(0 if passed == len(res) else 1)
+sys.stdout.flush()
+os._exit(0 if passed == len(res) else 1)   # 收尾有 QThread 存活，正常退出会 abort

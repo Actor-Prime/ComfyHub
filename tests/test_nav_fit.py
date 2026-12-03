@@ -124,7 +124,10 @@ def main():
     check("来回缩放后项高可复原", heights[0] == heights[-1] and heights[1] == 62,
           str(heights))
 
-    win.close()
+    # 无头：close_behavior=ask 会弹模态框卡住
+    win.cfg.setdefault("settings", {})["close_behavior"] = "close"
+    win._quit_direct = True
+    win.hide()
     for _ in range(10):
         app.processEvents()
     print(f"\n结果：{PASS} 通过，{FAIL} 失败")

@@ -58,13 +58,12 @@ SUITE = [
 
 # 已知基线失败（复核用；失败属预期，不算本版新缺陷）
 BASELINE_FAIL = [
-    ("test_instance_mount_ui", "FakeProcs 缺 is_own"),
-    ("test_save_diff", "FakeProcs 缺 is_own"),
+    # 2026-12-03：test_instance_mount_ui / test_save_diff 的 FakeProcs 已补
+    # is_own，test_open_web 已补实例夹具 —— 三条都转正，从基线移出
     # 2026-11-25 QA：以下两条已修好，从基线失败清单移出，改为正式回归用例
     #   test_lang_switch       —— 补 confirm_changes 打桩 + APPDATA 隔离，现 10/10
     #   test_settings_first_save —— D-09 收尾修复，现 10/10 rc=0
     ("test_ui_state", "发布者父键 1 项"),
-    ("test_open_web", "需真实实例"),
 ]
 
 res = []

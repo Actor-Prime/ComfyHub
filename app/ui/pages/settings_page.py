@@ -21,6 +21,7 @@ from app.config import save_config, APP_VERSION
 from app.ui import theme
 from app.bootstrap import PYPI_MIRRORS
 from app.i18n import T
+from app.ui.ai_profile_list import AiProfileList
 from app.ui.toast import show_toast
 from app.workers import CleanupStatsWorker, CleanupWorker, swap_worker
 
@@ -365,14 +366,14 @@ class SettingsPage(QWidget):
         保存（_save）和初始基线（__init__ 里的 self._baseline）共用这一份收集逻辑 ——
         基线就是「用户什么都没动时各控件的值」，用来判断哪些差异是真的。
         """
-        from app import ai_providers as _prov
+        from app import ai_profiles as _aip
         from app import mirror as _mirror
         if hf_endpoint is None:
             _n = _mirror.normalize(self.ed_hf.text()) or _mirror.DEFAULT_ENDPOINT
             hf_endpoint = "" if _n == _mirror.DEFAULT_ENDPOINT else _n
         if tools_dir is None:
             tools_dir = self.ed_tools.text().strip().rstrip("\\/")
-        return {
+        out = {
             "mirror": self.cb_mirror.currentText(),
             "gh_proxy": self.ed_ghproxy.text().strip(),
             "git_proxy": self.ed_gitproxy.text().strip(),
@@ -383,16 +384,9 @@ class SettingsPage(QWidget):
             # （UI 不编辑，st.update(pending) 不会覆盖它，先例 remote_output_dir）
             "gpu_monitor_enabled": bool(self.ck_gpu_mon.isChecked()),
             "ai_enabled": self.ck_ai.isChecked(),
-            "ai_provider": str(self.cb_ai_provider.currentData() or "custom"),
-            "ai_base_url": self.ed_ai_base.text().strip(),
-            "ai_api_key": self.ed_ai_key.text().strip(),
-            # 模型名留空时用该服务商的默认候选兜底（候选为空的厂商才落到通用值）
-            "ai_model": (self.cb_ai_model.currentText().strip()
-                         or _prov.default_model(
-                             str(self.cb_ai_provider.currentData() or "custom"))
-                         or "deepseek-chat"),
-            "ai_think": str(self.cb_ai_think.currentData() or "off"),
-            "ai_max_tokens": int(self.sp_ai_max.value()),
+            # AI 模型配置库（0.8.47）：列表 + 当前生效那条，扁平键在末尾统一回填
+            "ai_profiles": [dict(p) for p in getattr(self, "_profs", [])],
+            "ai_active": str(getattr(self, "_ai_active", "") or ""),
             "ai_ctx_msgs": int(self.cb_ai_ctx.currentData() or 12),
             "ai_compress": str(self.cb_ai_compress.currentData() or "mid"),
             "ai_persona": self.ed_ai_persona.toPlainText().strip()[:4000],
@@ -413,6 +407,10 @@ class SettingsPage(QWidget):
             "remote_cleanup_days": int(self.sp_rc_days.value()),
             "remote_cleanup_max_gb": int(self.sp_rc_gb.value()),
         }
+        # 当前生效那条 → 扁平键（ai_assist / ai_agent / ai_models 只读这些键，
+        # 所以切换模型不需要下游配合；这是整个配置库与旧代码的唯一接缝）
+        _aip.apply_active(out, str(getattr(self, "_ai_active", "") or ""))
+        return out
 
     def _build(self, st):
         outer = QVBoxLayout(self)
@@ -616,106 +614,43 @@ class SettingsPage(QWidget):
         self._sync_custom_visible()
 
         # ---- AI 接入（可选）：确定性查不到的疑难条目才调用 ----
+        # 0.8.47 客户需求：把「一套扁平配置」改成「保存过的模型列表 + 添加模型」
+        # （截图给的形态）。底层不动：切换时把生效那条回填到 ai_base_url 等
+        # 扁平键，ai_assist / ai_agent 一行不用改。
         g_ai = QGroupBox("AI 接入（可选）")
         f_ai = QFormLayout(g_ai)
         self.ck_ai = QCheckBox("启用 AI 接入（仅确定性查不到时调用）")
         self.ck_ai.setChecked(bool(st.get("ai_enabled", False)))
         f_ai.addRow("", self.ck_ai)
 
-        # ---- 服务商预设（2026-11-12 用户需求）----
-        # 先选服务商：自动填好接口地址与候选模型；选「自定义」才手填地址。
-        # 判定逻辑：存 ai_provider；旧配置没有该键 → 按 base_url 域名反查，
-        # 查不到归「自定义」（保证老用户配置一字不改地显示出来）
-        from app import ai_providers as _prov
-        _saved_base = str(st.get("ai_base_url", "") or "")
-        _pid = str(st.get("ai_provider", "") or "").strip()
-        if not _pid:
-            _pid = _prov.match(_saved_base)
-        self.cb_ai_provider = QComboBox()
-        self.cb_ai_provider.setMaxVisibleItems(24)     # 分组后条目多，一次多看几行
-        # 分组渲染：国内 / 国际（含各厂海外站）/ 自定义。
-        # 组标题项 data=None 且 disabled —— 否则用户能选中一个没有 base 的假项
-        for _gname, _items in _prov.grouped():
-            if self.cb_ai_provider.count():
-                self.cb_ai_provider.insertSeparator(self.cb_ai_provider.count())
-            if _gname:
-                self.cb_ai_provider.addItem(f"—— {T(_gname)} ——", None)
-                _it = self.cb_ai_provider.model().item(
-                    self.cb_ai_provider.count() - 1)
-                if _it is not None:
-                    _it.setEnabled(False)      # 标题不可选
-                    _f = _it.font()            # 加粗 + 强调色：分组一眼可辨
-                    _f.setBold(True)
-                    _it.setFont(_f)
-                    _it.setForeground(QColor(theme.fg("#7aa2d0")))
-            for _p in _items:
-                self.cb_ai_provider.addItem(T(_p["name"]), _p["id"])
-        _i_pid = self.cb_ai_provider.findData(_pid)
-        self.cb_ai_provider.setCurrentIndex(_i_pid if _i_pid >= 0 else
-                                            self.cb_ai_provider.count() - 1)
-        self.cb_ai_provider.setToolTip(
-            "选预设会自动填好接口地址与候选模型；你的服务商不在列表里就选最下面"
-            "「自定义」，手动填地址")
-        f_ai.addRow("服务商:", self.cb_ai_provider)
-        self.lb_ai_prov_hint = QLabel("")
-        self.lb_ai_prov_hint.setWordWrap(True)
-        self.lb_ai_prov_hint.setStyleSheet("color:#6c7a8c; font-size:11px;")
-        f_ai.addRow("", self.lb_ai_prov_hint)
+        from app import ai_profiles as _aip
+        # 老配置（只有扁平键）在这里自动迁移成列表里的第一条；不落盘，
+        # 等用户点保存才写，避免「只是打开设置页」就改了他的配置
+        self._profs, self._ai_active, _migrated = _aip.ensure(st)
+        if _migrated:
+            st["ai_profiles"] = [dict(p) for p in self._profs]
+            st["ai_active"] = self._ai_active
 
-        # 接口地址：预设下只读（显示实际地址，不黑盒），自定义下可编辑
-        self.ed_ai_base = QLineEdit(_saved_base)
-        self.ed_ai_base.setPlaceholderText(
-            "OpenAI 兼容端点，如 https://api.deepseek.com/v1")
-        self.ed_ai_base.setToolTip(
-            "选「自定义」后可修改。预设地址来自各家官方文档，出问题请对照官网")
-        f_ai.addRow("接口地址:", self.ed_ai_base)
+        lb_ai_list = QLabel("已保存的模型")
+        lb_ai_list.setStyleSheet("color:#7f8894; font-size:11px;")
+        f_ai.addRow("", lb_ai_list)
 
-        # API Key +「测试接口」：按钮随 Key 走（与常见 AI 客户端一致，
-        # 也避免预设模式地址行只读时按钮跟着变灰）
-        row_key = QHBoxLayout()
-        row_key.setSpacing(8)
-        self.ed_ai_key = QLineEdit(st.get("ai_api_key", ""))
-        self.ed_ai_key.setEchoMode(QLineEdit.Password)
-        self.ed_ai_key.setPlaceholderText("API Key（仅存本机 config.json）")
-        row_key.addWidget(self.ed_ai_key, 1)
-        self.b_ai_test = QPushButton("测试接口")
-        self.b_ai_test.setToolTip("测连通 + 拉该 Key 可用的模型清单，并自动选中一个")
-        self.b_ai_test.clicked.connect(self._test_ai)
-        row_key.addWidget(self.b_ai_test)
-        f_ai.addRow("API Key:", row_key)
+        self.plist = AiProfileList()
+        self.plist.set_data(self._profs, self._ai_active)
+        self.plist.sig_active.connect(self._ai_switch)
+        self.plist.sig_edit.connect(self._ai_edit)
+        self.plist.sig_delete.connect(self._ai_delete)
+        f_ai.addRow("", self.plist)
 
-        # 模型名：可编辑下拉 —— 预设给候选，测试后换成接口返回的真实清单
-        self.cb_ai_model = QComboBox()
-        self.cb_ai_model.setEditable(True)
-        _cur_model = str(st.get("ai_model", "") or "")
-        for _m in _prov.get(_pid)["models"]:
-            self.cb_ai_model.addItem(_m)
-        self.cb_ai_model.setCurrentText(_cur_model or _prov.default_model(_pid))
-        if self.cb_ai_model.lineEdit():
-            self.cb_ai_model.lineEdit().setPlaceholderText(
-                "模型名，如 mimo-v2.6-pro / deepseek-chat")
-        f_ai.addRow("模型名:", self.cb_ai_model)
+        self.b_ai_add = QPushButton("+ 添加模型")
+        self.b_ai_add.clicked.connect(self._ai_add)
+        row_add = QHBoxLayout()
+        row_add.setContentsMargins(0, 0, 0, 0)
+        row_add.addWidget(self.b_ai_add)
+        row_add.addStretch(1)
+        f_ai.addRow("", row_add)
 
-        # ---- 思考强度 / 输出上限 / 上下文（2026-11-03）----
-        # 参数名各家不同（thinking.type / enable_thinking / reasoning_effort），
-        # 由 app/ai_models.py 按模型画像翻译，这里只给三档语义
-        self.cb_ai_think = QComboBox()
-        for label, val in (("关闭（最快，推荐）", "off"),
-                           ("标准思考", "normal"),
-                           ("深度思考", "deep")):
-            self.cb_ai_think.addItem(label, val)
-        _cur_think = str(st.get("ai_think", "") or "")
-        _i = self.cb_ai_think.findData(_cur_think)
-        self.cb_ai_think.setCurrentIndex(_i if _i >= 0 else 0)
-        f_ai.addRow("思考强度:", self.cb_ai_think)
-
-        self.sp_ai_max = QSpinBox()
-        self.sp_ai_max.setRange(256, 32768)
-        self.sp_ai_max.setSingleStep(256)
-        self.sp_ai_max.setValue(int(st.get("ai_max_tokens") or 4000))
-        self.sp_ai_max.setToolTip("单次回复的最大 token。开思考时要给足，否则正文会被思考过程挤空")
-        f_ai.addRow("最大输出:", self.sp_ai_max)
-
+        # ---- 以下仍是「整机共用」的项（不属于某个模型）----
         self.cb_ai_ctx = QComboBox()
         for n in (6, 12, 20, 40):
             self.cb_ai_ctx.addItem(f"最近 {n} 条消息", n)
@@ -781,16 +716,12 @@ class SettingsPage(QWidget):
         self.lb_ai_profile.setWordWrap(True)
         self.lb_ai_profile.setStyleSheet("color:#7f8894; font-size:11px;")
         f_ai.addRow("", self.lb_ai_profile)
-        self.cb_ai_model.currentTextChanged.connect(self._refresh_ai_profile)
-        # 服务商切换：填地址/候选模型/只读态（构造完再接线，避免初始化期乱触发）
-        self.cb_ai_provider.currentIndexChanged.connect(self._on_provider_changed)
-        self._apply_provider(self.cb_ai_provider.currentData() or "custom", init=True)
 
         # ---- 字段宽度：不再单独钉宽（第 3 版）----
         # 上一版把 7 个控件钉成 420、助手设定钉成 720，结果是「字段 420 / 文本框 720 /
         # 下方说明拉满」三种右边缘，用户看了仍觉得没对齐。现在整页统一 900 单列、
         # 所有控件 fill，右边缘由分组框决定，天然对齐。
-        self._refresh_ai_profile(self.cb_ai_model.currentText())
+        self._refresh_ai_profile()
 
         self.lb_ai_state = QLabel("")
         self.lb_ai_state.setWordWrap(True)
@@ -1534,137 +1465,158 @@ class SettingsPage(QWidget):
             win.check_updates(manual=True)
             self._refresh_update_state()
 
-    def _on_provider_changed(self, _idx: int = 0):
-        self._apply_provider(self.cb_ai_provider.currentData() or "custom")
+    # ------------------------------------------------------------ AI 模型列表
+    @staticmethod
+    def _ai_name_of(st: dict) -> str:
+        """生效配置 id → 模型名（仅用于改动清单展示）"""
+        pid = str((st or {}).get("ai_active") or "")
+        for p in ((st or {}).get("ai_profiles") or []):
+            if isinstance(p, dict) and str(p.get("id")) == pid:
+                return str(p.get("name") or p.get("model") or pid)
+        return pid or "（空）"
+
+    def _ai_find(self, pid: str) -> dict:
+        for p in getattr(self, "_profs", []):
+            if str(p.get("id") or "") == str(pid or ""):
+                return p
+        return {}
+
+    def _ai_refresh(self):
+        self.plist.set_data(self._profs, self._ai_active)
+        self._refresh_ai_profile()
+
+    def _ai_upsert(self, prof: dict) -> dict:
+        """就地更新内存里的列表（不写盘，等点保存）"""
+        from app import ai_profiles as _aip
+        box = {"ai_profiles": [dict(p) for p in self._profs],
+               "ai_active": self._ai_active}
+        n = _aip.upsert(box, prof)
+        self._profs = box["ai_profiles"]
+        self._ai_active = str(box.get("ai_active") or n["id"])
+        return n
+
+    def _ai_switch(self, pid: str):
+        """点列表某行 → 切换为当前生效（客户要的就是「换 Key 不用重填」）"""
+        if not pid or pid == self._ai_active:
+            return
+        prof = self._ai_find(pid)
+        if not prof:
+            return
+        self._ai_active = pid
+        self.ck_ai.setChecked(True)
+        self._ai_refresh()
+        self.lb_ai_state.setStyleSheet("color:#4cd47c;")
+        self.lb_ai_state.setText(
+            "已切换到「%s」，点底部「保存设置」后生效"
+            % (prof.get("name") or prof.get("model") or ""))
+
+    def _ai_add(self):
+        from app.ui.ai_model_dialog import AiModelDialog
+        dlg = AiModelDialog(self, {},
+                            direct=bool(self.ck_ai_direct.isChecked()))
+        if not dlg.exec() or not dlg.profile:
+            return
+        n = self._ai_upsert(dlg.profile)
+        self._ai_active = n["id"]          # 新加的直接生效，符合直觉
+        self.ck_ai.setChecked(True)
+        self._ai_refresh()
+        self.lb_ai_state.setStyleSheet("color:#4cd47c;")
+        self.lb_ai_state.setText("已添加「%s」并设为当前，点底部保存后生效"
+                                 % (n.get("name") or n.get("model") or ""))
+
+    def _ai_edit(self, pid: str):
+        from app.ui.ai_model_dialog import AiModelDialog
+        prof = self._ai_find(pid)
+        if not prof:
+            return
+        dlg = AiModelDialog(self, prof,
+                            direct=bool(self.ck_ai_direct.isChecked()))
+        if not dlg.exec() or not dlg.profile:
+            return
+        dlg.profile["id"] = prof["id"]     # 编辑不改身份，否则「使用中」会丢
+        n = self._ai_upsert(dlg.profile)
+        self._ai_refresh()
+        self.lb_ai_state.setStyleSheet("color:#4cd47c;")
+        self.lb_ai_state.setText("已更新「%s」，点底部保存后生效"
+                                 % (n.get("name") or n.get("model") or ""))
+
+    def _ai_delete(self, pid: str):
+        from app import ai_profiles as _aip
+        prof = self._ai_find(pid)
+        if not prof:
+            return
+        if len(self._profs) <= 1:
+            QMessageBox.information(self, "ComfyHub", "至少要保留一个模型配置")
+            return
+        r = QMessageBox.question(
+            self, "删除模型配置",
+            "确定删除「%s」？\n只删这条配置，不会动服务商那边的 Key。"
+            % (prof.get("name") or prof.get("model") or ""),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if r != QMessageBox.Yes:
+            return
+        box = {"ai_profiles": [dict(p) for p in self._profs],
+               "ai_active": self._ai_active}
+        ok, msg = _aip.remove(box, pid)
+        if not ok:
+            QMessageBox.information(self, "ComfyHub", msg)
+            return
+        was_active = str(self._ai_active) == str(pid)
+        self._profs = box["ai_profiles"]
+        self._ai_active = str(box.get("ai_active") or "")
+        self._ai_refresh()
+        if was_active:
+            cur = self._ai_find(self._ai_active)
+            self.lb_ai_state.setStyleSheet("color:#e8a33d;")
+            self.lb_ai_state.setText(
+                "已删除当前使用的配置，自动切到「%s」"
+                % (cur.get("name") or cur.get("model") or ""))
 
     def _apply_local_provider(self, pid: str, base: str, model: str):
-        """本地服务就绪 → 把服务商三项填进表单（仍需用户点底部保存）
+        """本地服务就绪 → 写成一条模型配置并设为当前（仍需点底部保存）
 
         不直接写 cfg：下载/启动只是运行时动作，静默改用户配置属于越权。
+        同地址同模型的复用原条目，别每下载一次就堆一条。
         """
-        i = self.cb_ai_provider.findData(pid)
-        if i >= 0:
-            self.cb_ai_provider.blockSignals(True)
-            self.cb_ai_provider.setCurrentIndex(i)
-            self.cb_ai_provider.blockSignals(False)
-        if base:
-            # 端口被占时组件会自动顺延，必须按实际地址回填
-            self.ed_ai_base.setText(base)
-            self.ed_ai_base.setCursorPosition(0)
-        if model:
-            j = self.cb_ai_model.findText(model)
-            if j < 0:
-                self.cb_ai_model.addItem(model)
-                j = self.cb_ai_model.count() - 1
-            self.cb_ai_model.setCurrentIndex(j)
-        if not self.ed_ai_key.text().strip():
-            # 本地服务不校验 Key，但 ai_assist.enabled() 要求非空 → 填占位值
-            self.ed_ai_key.setText("local")
+        prof = {"provider": pid or "custom", "base_url": base or "",
+                "api_key": "local",           # 本地服务不校验 Key，但 enabled() 要求非空
+                "model": model or "", "name": model or "本地模型",
+                "think": "off", "max_tokens": 4000, "caps": {}}
+        for p in self._profs:
+            if (p.get("base_url") == prof["base_url"]
+                    and p.get("model") == prof["model"]):
+                prof["id"] = p["id"]
+                prof["caps"] = p.get("caps") or {}
+                break
+        n = self._ai_upsert(prof)
+        self._ai_active = n["id"]
         self.ck_ai.setChecked(True)
-        self.lb_ai_prov_hint.setText(
+        self._ai_refresh()
+        self.lb_ai_state.setStyleSheet("color:#4cd47c;")
+        self.lb_ai_state.setText(
             "已填入本地模型地址与模型名，点底部「保存设置」后生效")
 
-    def _apply_provider(self, pid: str, init: bool = False):
-        """切服务商：预设 → 自动填地址 + 候选模型（地址只读灰底）；
-        自定义 → 地址可编辑、不覆盖用户已填内容。
-
-        init=True 仅构造时用：保留存档里的模型名（可能用户手填过），空才用预设默认；
-        用户主动切换则直接换成新家的默认模型（旧模型名对新服务商无意义）。
-        """
-        from app import ai_providers as _prov
-        p = _prov.get(pid)
-        custom = p["id"] == _prov.CUSTOM_ID
-        # ---- 接口地址 ----
-        # 只读态用「虚线边框 + 次级文字色」明确「这不是能改的」，但仍可选中复制；
-        # 不写 border-radius/padding，避免与主题里的输入框规格不一致（对齐铁律）
-        self.ed_ai_base.setReadOnly(not custom)
-        self.ed_ai_base.setStyleSheet(
-            "" if custom else
-            "QLineEdit{background:#14181e;color:#8b98a8;"
-            "border:1px dashed #39424f;}")
-        if not custom:
-            if self.ed_ai_base.text().strip() != p["base"]:
-                self.ed_ai_base.setText(p["base"])
-            self.ed_ai_base.setCursorPosition(0)      # 长地址回显开头，别停在尾巴
-        # ---- 模型候选（blockSignals 防中途触发画像刷新）----
-        old_model = self.cb_ai_model.currentText().strip()
-        self.cb_ai_model.blockSignals(True)
-        self.cb_ai_model.clear()
-        self.cb_ai_model.addItems(p["models"])
-        if init:
-            keep = old_model or _prov.default_model(p["id"])
-        elif custom:
-            keep = old_model          # 切自定义：保留手上的模型名，别清空
-        else:
-            keep = _prov.default_model(p["id"])
-        self.cb_ai_model.setCurrentText(keep)
-        self.cb_ai_model.blockSignals(False)
-        # ---- 提示语（动态文本必须显式 T()，否则英文界面残留中文）----
-        self.lb_ai_prov_hint.setText(T(p.get("hint", "")))
-        self._refresh_ai_profile(self.cb_ai_model.currentText())
-
-    def _refresh_ai_profile(self, model_text: str = ""):
-        """按模型名/域名识别画像，给用户一句人话说明这套参数会怎么生效"""
+    def _refresh_ai_profile(self, _model_text: str = ""):
+        """按当前生效配置的模型画像，说清这套参数会怎么生效"""
         try:
             from app import ai_models
-            prof = ai_models.detect((model_text or "").strip(),
-                                    self.ed_ai_base.text().strip())
-            think = str(self.cb_ai_think.currentData() or "off")
-            eff_max = ai_models.max_tokens_for(prof, think, self.sp_ai_max.value())
+            from app import ai_profiles as _aip
+            prof = self._ai_find(self._ai_active)
+            if not prof:
+                self.lb_ai_profile.setText("")
+                return
+            mp = ai_models.detect(str(prof.get("model") or ""),
+                                  str(prof.get("base_url") or ""))
+            think = str(prof.get("think") or "off")
+            eff_max = ai_models.max_tokens_for(
+                mp, think, int(prof.get("max_tokens") or 4000))
             self.lb_ai_profile.setText(
-                "模型画像：" + ai_models.describe(prof) +
-                f"　·　当前生效：思考={think}，输出上限={eff_max}")
+                "模型画像：" + ai_models.describe(mp)
+                + "　·　当前生效：思考=" + think
+                + "，输出上限=" + str(eff_max)
+                + "　·　能力：" + _aip.cap_text(prof.get("caps") or {}))
         except Exception:
             self.lb_ai_profile.setText("")
-
-    def _test_ai(self):
-        """测连通 + 拉模型清单 + 把选中模型绑定到下拉（2026-11-01）"""
-        base = self.ed_ai_base.text().strip()
-        key = self.ed_ai_key.text().strip()
-        if not base:
-            # 预设模式地址是自动填的，这里为空 = 选了「自定义」却没填
-            QMessageBox.warning(self, "ComfyHub",
-                                "请先填写接口地址（选一个服务商，或选「自定义」后手填）。")
-            self.ed_ai_base.setFocus()
-            return
-        if not key:
-            QMessageBox.warning(self, "ComfyHub", "请先填写 API Key。")
-            self.ed_ai_key.setFocus()
-            return
-        if getattr(self, "_ai_worker", None) and self._ai_worker.isRunning():
-            return
-        self.b_ai_test.setEnabled(False)
-        self.lb_ai_state.setStyleSheet("color:#888;")
-        self.lb_ai_state.setText("正在连接…")
-        self._ai_worker = _AiTestWorker(base, key,
-                                        self.cb_ai_model.currentText().strip(), self)
-        self._ai_worker.sig_done.connect(self._on_ai_tested)
-        self._ai_worker.start()
-
-    def _on_ai_tested(self, res):
-        self.b_ai_test.setEnabled(True)
-        models = res.get("models") or []
-        if models:
-            self.cb_ai_model.blockSignals(True)
-            self.cb_ai_model.clear()
-            self.cb_ai_model.addItems(models)
-            pick = res.get("model") or models[0]
-            self.cb_ai_model.setCurrentText(pick)
-            self.cb_ai_model.blockSignals(False)
-        if res.get("ok"):
-            self.lb_ai_state.setStyleSheet("color:#4cd47c;")
-            self.lb_ai_state.setText(
-                "%s　当前模型：%s　回复：%s" % (res.get("msg", ""),
-                                            res.get("model", ""),
-                                            res.get("reply", "") or "（空）"))
-        else:
-            # 2026-11-16 用户反馈：长串报错塞在表单下面的说明行里，和页面文案
-            # 混在一起，容易被当成提示文字忽略。改成浮层提示条，状态行只留一句短的。
-            self.lb_ai_state.setStyleSheet(
-                "color:%s;" % theme.fg("#e8635a"))
-            self.lb_ai_state.setText(T("连接失败（详情见提示）"))
-            show_toast(self.window(), res.get("msg") or T("连接失败"),
-                       level="error")
 
     def _open_mcp_dialog(self):
         """方案 B：外部 Agent 接入配置片段（2026-11-03）"""
@@ -1754,6 +1706,8 @@ class SettingsPage(QWidget):
         "ai_enabled": "AI 接入", "ai_provider": "AI 服务商",
         "ai_base_url": "接口地址", "ai_api_key": "API Key",
         "ai_model": "模型名", "ai_think": "思考强度", "ai_max_tokens": "最大输出",
+        # 0.8.47 配置库：ai_profiles 整份当密钥（含 Key 明文）只显示"已修改"
+        "ai_profiles": "模型配置列表", "ai_active": "当前模型",
         "ai_ctx_msgs": "上下文条数", "ai_compress": "上下文压缩", "ai_persona": "助手设定",
         "ai_direct": "AI 直连", "theme": "主题", "bg_image": "背景图",
         "local_llm_model": "本地模型",
@@ -1808,8 +1762,16 @@ class SettingsPage(QWidget):
                 _base[_k] = pending.get(_k, _v)
             else:
                 _base[_k] = _v
-        changes = diff_changes(_base, pending, self._SAVE_LABELS,
-                               secret_keys=("ai_api_key",),
+        # ai_active 落盘是 ap_xxx 这种 id，直接摆进改动清单没人看得懂 →
+        # 展示时换成模型名（只改展示副本，落盘的还是 id）
+        _base = dict(_base)
+        _pending_disp = dict(pending)
+        _base["ai_active"] = self._ai_name_of(_base)
+        _pending_disp["ai_active"] = self._ai_name_of(pending)
+        changes = diff_changes(_base, _pending_disp, self._SAVE_LABELS,
+                               # ai_profiles 里每条都带 API Key 明文，必须当密钥处理，
+                               # 否则确认框会把整份列表（含 Key）打印在屏幕上
+                               secret_keys=("ai_api_key", "ai_profiles"),
                                long_keys=("ai_persona",))
         if not changes:
             self.lb_saved.setText("没有改动，无需保存")

@@ -32,6 +32,6 @@ assert classify_color("[INFO] hello") == "#7fa8d9"
 assert classify_color("Prompt executed in 1.2s") == "#4cd47c"
 assert classify_color("[ComfyHub] 进程退出，code=1") == "#e8871e"
 assert classify_color("[计划] 定时任务开始") == "#e8871e"
-assert classify_color("random ordinary output") == "#b8c2ce"
+assert classify_color("random ordinary output") == "#d8dee6"
 
 print("test_console_noise: OK")

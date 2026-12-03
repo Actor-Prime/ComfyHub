@@ -62,7 +62,10 @@ src = open(hp.__file__.rstrip("c"), encoding="utf-8").read()
 for e in ("🧠", "🎮", "💾"):
     check("源码无 %s" % e, e not in src)
 
-win.close()
+# 无头环境：closeEvent 会弹「退出/最小化」模态框，直接放过
+win.cfg.setdefault("settings", {})["close_behavior"] = "close"
+win._quit_direct = True
+win.hide()
 ok_all = all(_results)
 print("\n%d/%d %s" % (sum(_results), len(_results), "ALL GREEN" if ok_all else "HAS FAIL"))
 sys.exit(0 if ok_all else 1)

@@ -15,7 +15,7 @@ import sys
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QFrame
 
 app = QApplication([])
 RESULTS = []
@@ -101,40 +101,69 @@ cfg = {"settings": {"ai_base_url": "https://token-plan-cn.xiaomimimo.com/v1",
                     "ai_api_key": "tp-test", "ai_model": "mimo-v2.6-flash"}}
 page = sp_mod.SettingsPage(cfg, FakeMain())
 
-check("3a 有「测试接口」按钮", page.b_ai_test.text() == "测试接口", page.b_ai_test.text())
-check("3b 模型名是可编辑下拉", page.cb_ai_model.isEditable())
-check("3c 下拉预置已保存模型", page.cb_ai_model.currentText() == "mimo-v2.6-flash",
-      page.cb_ai_model.currentText())
-check("3d 初始无状态文字", page.lb_ai_state.text() == "")
+# 0.8.47：设置页改成「已保存的模型列表 + 添加模型」，
+# 老的单套扁平配置在构造时自动迁移成列表里的第一条（不落盘）
+check("3a 老配置迁移成 1 条模型配置",
+      len(page._profs) == 1 and page._profs[0]["model"] == "mimo-v2.6-flash",
+      str(page._profs)[:160])
+check("3b 迁移后选中那条为当前生效",
+      page._ai_active == page._profs[0]["id"], page._ai_active)
+# 用布局条目数而不是 findChildren：重建时旧行走 deleteLater，事件循环没转
+# 之前 findChildren 还能看到它们（会数成 5 行，纯属假红）
+check("3c 列表渲染出 1 行", page.plist._v.count() == 1,
+      str(page.plist._v.count()))
+check("3d 有「添加模型」按钮", page.b_ai_add.text() == "+ 添加模型",
+      page.b_ai_add.text())
 
-# 模拟后台线程回调：应把模型灌进下拉并选中对话模型
-page._on_ai_tested({"ok": True, "models": sorted(models),
-                    "model": "mimo-v2.6-flash", "latency_ms": 1500,
-                    "reply": "你好", "msg": "连接正常：6 个模型，用时 1.5s"})
-items = [page.cb_ai_model.itemText(i) for i in range(page.cb_ai_model.count())]
-check("3e 回填后下拉有 6 个模型", len(items) == 6, str(items))
-check("3f 自动选中对话模型", page.cb_ai_model.currentText() == "mimo-v2.6-flash",
-      page.cb_ai_model.currentText())
-check("3g 状态条显示连接正常", "连接正常" in page.lb_ai_state.text(), page.lb_ai_state.text())
+# ---- 对话框：测试连接回填（0.8.47 起在弹窗里）----
+from app.ui.ai_model_dialog import AiModelDialog  # noqa: E402
+dlg = AiModelDialog(page, page._profs[0])
+check("3e 弹窗预填已保存模型", dlg.cb_model.currentText() == "mimo-v2.6-flash",
+      dlg.cb_model.currentText())
+check("3f 模型名是可编辑下拉", dlg.cb_model.isEditable())
 
-page._on_ai_tested({"ok": False, "models": [], "model": "", "latency_ms": 0,
-                    "reply": "", "msg": "对话请求失败：OSError: timeout"})
-check("3h 失败状态条显示原因", "失败" in page.lb_ai_state.text(), page.lb_ai_state.text())
+dlg._on_test_done({"ok": True, "models": sorted(models),
+                   "model": "mimo-v2.6-flash", "latency_ms": 1500,
+                   "reply": "你好", "msg": "连接正常：6 个模型，用时 1.5s"})
+items = [dlg.cb_model.itemText(i) for i in range(dlg.cb_model.count())]
+check("3g 回填后下拉有 6 个模型", len(items) == 6, str(items))
+check("3h 自动选中对话模型", dlg.cb_model.currentText() == "mimo-v2.6-flash",
+      dlg.cb_model.currentText())
+check("3i 提示条显示连接正常", "连接正常" in dlg.lb_msg.text(), dlg.lb_msg.text())
 
-# 选另一个模型后保存 → 绑定写入设置
-# （2026-11-12：_save 会弹「本次将保存 N 处修改」确认框，无人值守测试要放行）
+dlg._on_test_done({"ok": False, "models": [], "model": "", "latency_ms": 0,
+                   "reply": "", "msg": "对话请求失败：OSError: timeout"})
+check("3j 失败提示条显示原因", "失败" in dlg.lb_msg.text(), dlg.lb_msg.text())
+
+# 缺 Key 时点测试：拦下、不起线程
+dlg.ed_key.setText("")
+dlg._w = None
+dlg._test()
+check("3k 缺 Key 时测试被拦下（不起线程）", dlg._w is None)
+dlg.close()
+
+# 切换生效条目 → 保存后扁平键跟随
+page._profs.append({"id": "ap_second", "name": "备用",
+                    "provider": "custom", "base_url": "https://backup.test/v1",
+                    "api_key": "bk", "model": "backup-model", "think": "deep",
+                    "max_tokens": 8000, "created_at": "", "caps": {}})
+page._ai_switch("ap_second")
+check("3l 切换后当前生效变了", page._ai_active == "ap_second", page._ai_active)
 import app.ui.changes_dialog as _cd
 _cd.confirm_changes = lambda *a, **k: True
-page.cb_ai_model.setCurrentText("mimo-v2.6-pro")
 page._save()
-check("3i 保存后 ai_model 跟随下拉",
-      cfg["settings"].get("ai_model") == "mimo-v2.6-pro", str(cfg["settings"].get("ai_model")))
-
-# 缺地址/Key 时点测试：不崩、给出提示
-page.ed_ai_key.setText("")
-page._test_ai()
-check("3j 缺 Key 时测试被拦下（不起线程）",
-      not (getattr(page, "_ai_worker", None) and page._ai_worker.isRunning()))
+check("3m 保存后 ai_model 跟随切换",
+      cfg["settings"].get("ai_model") == "backup-model",
+      str(cfg["settings"].get("ai_model")))
+check("3n 保存后扁平 Key 也跟着换",
+      cfg["settings"].get("ai_api_key") == "bk",
+      str(cfg["settings"].get("ai_api_key")))
+check("3o 配置库里两条都在",
+      len(cfg["settings"].get("ai_profiles") or []) == 2,
+      str(cfg["settings"].get("ai_profiles"))[:120])
+check("3p ai_active 落到配置里",
+      cfg["settings"].get("ai_active") == "ap_second",
+      str(cfg["settings"].get("ai_active")))
 
 # -------------------------------------------------- 汇总
 fails = [r for r in RESULTS if not r[1]]

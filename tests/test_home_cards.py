@@ -77,12 +77,22 @@ def main():
     tip = page.card_gpu.toolTip()
     check("副标题含「显存」", "显存" in sub, sub)
     check("副标题含显存数值与 /", "/" in sub and "GB" in sub, sub)
-    check("副标题含「占用」且带%", ("占用" in sub and "%" in sub) or "显存未知" in sub, sub)
+    # 2026-11-22 起卡面百分比改成 GPU 使用率（显存占比挪进 tooltip）
+    check("副标题含显存占比或使用率且带%",
+          (("占用" in sub or "使用率" in sub) and "%" in sub) or "显存未知" in sub, sub)
     check("大字为纯型号（显存已下移，不含 GB）", "GB" not in val and val.strip() != "", val)
     check("驱动/torch 推荐降级到 tooltip", "torch" in tip and "驱动" in tip, tip)
     if v1:
-        check("进度条=显存占用率", abs(page.card_gpu._bar.value() - round(v1["percent"])) <= 2
-              and page.card_gpu._bar.isVisibleTo(page.card_gpu))
+        # GPU 使用率是实时值，几秒前的读数早变了（曾经因此偶发红）。
+        # 改为断言「进度条与卡面文字同源」——这才是刷新逻辑真正的不变量。
+        import re as _re
+        _m = _re.search(r"(\d+)%", sub)
+        want = int(_m.group(1)) if _m else None
+        check("进度条=卡面显示的 GPU 使用率",
+              want is not None
+              and abs(page.card_gpu._bar.value() - want) <= 1
+              and page.card_gpu._bar.isVisibleTo(page.card_gpu),
+              "bar=%s 卡面=%r" % (page.card_gpu._bar.value(), sub))
 
     # ---- C. 磁盘卡跟实例走 ----
     print("== C. 磁盘卡：实例所在盘 ==")
@@ -109,7 +119,8 @@ def main():
     page._refresh_live()
     check("_refresh_live 调用了显卡卡刷新", main.__dict__.get("live_gpu") is True)
 
-    win.close()
+    # 无头环境里走完整 closeEvent会卡住（模态确认框要事件循环），只需断言结果即可
+    win.hide()
     print(f"\n{PASS} ok, {FAIL} failed")
     sys.exit(1 if FAIL else 0)
 

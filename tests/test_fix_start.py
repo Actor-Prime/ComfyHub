@@ -60,6 +60,19 @@ def main():
 
     page = win.stack.widget(3)      # 环境管理页（walk_all_pages 页序）
     assert page is not None and hasattr(page, "fix_btns"), "env 页装配异常"
+    # torch 行的「修复」前置检查 python_path（没配就弹框直接返回）
+    # 干净 APPDATA 下没有实例 → _start_fix 会以「请先添加实例」早退，先造一个
+    if not (win.cfg.get("instances") or []):
+        _tmp = os.path.join(os.environ.get("TEMP") or ".", "chub_fixtest")
+        os.makedirs(_tmp, exist_ok=True)
+        win.cfg.setdefault("instances", []).append(
+            {"id": "inst_fixtest", "name": "FIXTEST", "comfyui_path": _tmp,
+             "python_path": sys.executable, "port": 8413})
+        win._sync_instances()
+        page.on_show()
+        pump(app, 0.6)
+    for _i in win.cfg.get("instances") or []:
+        _i["python_path"] = sys.executable
 
     # ---- 桩：假 FixWorker.run（防真装 torch）+ 假重检测 ----
     state = {"started": False, "detect": 0}

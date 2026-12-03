@@ -818,8 +818,9 @@ QTest.mouseClick(_chips[0], Qt.LeftButton)
 check("5r 点 chip 本体也能移除", len(page._atts) == 0, str(len(page._atts)))
 page.close()
 
-check("5d 设置页有思考强度/最大输出/上下文",
-      hasattr(sp, "cb_ai_think") and hasattr(sp, "sp_ai_max") and hasattr(sp, "cb_ai_ctx"))
+check("5d 设置页有上下文条数（思考强度/最大输出已搬进模型弹窗）",
+      hasattr(sp, "cb_ai_ctx") and not hasattr(sp, "cb_ai_think")
+      and not hasattr(sp, "sp_ai_max"))
 check("5d1 助手设定默认已填好（不留空）",
       len(sp.ed_ai_persona.toPlainText().strip()) > 40
       and "ComfyUI" in sp.ed_ai_persona.toPlainText(),
@@ -844,7 +845,13 @@ check("5d3 保存按钮不在滚动区内（底部常驻）",
       getattr(sp, "b_save", None) is not None and not _inside_scroll(sp.b_save))
 check("5d4 保存按钮样式与实例页一致", sp.b_save.objectName() == "SaveBtn")
 check("5d5 Ctrl+S 快捷键已绑定", getattr(sp, "_sc_save", None) is not None)
-check("5e 思考强度三档", sp.cb_ai_think.count() == 3)
+# 0.8.47：思考强度/最大输出迁到「添加模型」弹窗（每条配置各管各的）
+from app.ui.ai_model_dialog import AiModelDialog as _AMD  # noqa: E402
+_dlg_think = _AMD(None, {})
+check("5e 弹窗里思考强度三档", _dlg_think.cb_think.count() == 3,
+      str(_dlg_think.cb_think.count()))
+check("5e1 弹窗里有最大输出", _dlg_think.sp_max.value() > 0)
+_dlg_think.close()
 check("5f 画像提示识别出 MiMo", "MiMo" in sp.lb_ai_profile.text(), sp.lb_ai_profile.text())
 sp.close()
 
@@ -1358,19 +1365,22 @@ check("12f 无改动不弹窗不写盘",
       not _confirm_calls and not _saved_calls
       and "没有改动" in _sp2.lb_saved.text(), str(_confirm_calls))
 
-# 有改动 + 取消：不写盘
-_sp2.sp_ai_max.setValue(8000)
+# 有改动 + 取消：不写盘（0.8.47 起最大输出搬进模型弹窗，这里改用上下文条数）
+_i40 = _sp2.cb_ai_ctx.findData(40)
+_sp2.cb_ai_ctx.setCurrentIndex(_i40 if _i40 >= 0 else 3)
 _cdmod.confirm_changes = lambda *a, **k: False
 _sp2._save()
 check("12g 取消后不写盘", not _saved_calls
       and "已取消" in _sp2.lb_saved.text(), str(_saved_calls))
-check("12h 取消后配置仍是旧值", _sp2.cfg["settings"]["ai_max_tokens"] == 4000)
+check("12h 取消后配置仍是旧值",
+      _sp2.cfg["settings"]["ai_ctx_msgs"] == 12,
+      str(_sp2.cfg["settings"].get("ai_ctx_msgs")))
 
 # 有改动 + 确认：写盘
 _cdmod.confirm_changes = lambda *a, **k: True
 _sp2._save()
 check("12i 确认后写盘", len(_saved_calls) == 1
-      and _sp2.cfg["settings"]["ai_max_tokens"] == 8000, str(_saved_calls))
+      and _sp2.cfg["settings"]["ai_ctx_msgs"] == 40, str(_saved_calls))
 _sp2.close()
 _cdmod.confirm_changes = _orig_confirm
 _spmod.save_config = _orig_sp_save

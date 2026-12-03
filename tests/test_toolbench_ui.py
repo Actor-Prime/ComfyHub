@@ -180,8 +180,12 @@ check("3g 元信息含端口", "18799" in (cw["meta"].text() if cw.get("meta") e
 check("3h 元信息 tooltip 是绝对目录",
       cw.get("meta") is not None and cw["meta"].toolTip().endswith("tbui1"),
       cw["meta"].toolTip() if cw.get("meta") else "missing")
-check("3i 五个操作按钮",
-      all(cw.get(k) is not None for k in ("start", "web", "dir", "log", "del")))
+check("3i 六个操作按钮（含导出）",
+      all(cw.get(k) is not None
+          for k in ("start", "web", "dir", "log", "exp", "del")))
+check("3i1 导出按钮文案", cw["exp"].text() == "导出", cw["exp"].text())
+check("3i2 导出按钮 tooltip 提到 .cbench",
+      ".cbench" in cw["exp"].toolTip(), cw["exp"].toolTip())
 check("3j 卡片滚动区在位", p._vlist is not None and p._vlist.count() >= 2,
       str(p._vlist.count() if p._vlist else 0))
 
@@ -208,14 +212,21 @@ _START_CALLS = []
 
 
 class _FakeStartWorker(QObject):
-    """ToolbenchStartWorker 桩：start() 下一轮事件循环回成功结果"""
+    """ToolbenchStartWorker 桩：start() 下一轮事件循环回成功结果
+
+    0.8.47 起真实 worker 多了 sig_step（等实例就绪的阶段文案）与 ensure_* 参数，
+    页面会 connect 信号、透传参数 —— 桩必须同签名，否则 TypeError。
+    """
 
     sig_done = Signal(object)
+    sig_step = Signal(str)
 
-    def __init__(self, bench, open_browser=True, python_exe="", parent=None):
+    def __init__(self, bench, open_browser=True, python_exe="", ensure_inst=None,
+                 ensure_procs=None, ensure_timeout=90.0, parent=None):
         super().__init__(parent)
         self.bench = dict(bench or {})
-        _START_CALLS.append({"open_browser": open_browser})
+        _START_CALLS.append({"open_browser": open_browser,
+                             "ensure_inst": ensure_inst})
 
     def start(self):
         QTimer.singleShot(0, self._emit)
@@ -277,8 +288,9 @@ print("\n=== 7. 导入菜单与文件夹导入 ===")
 p._open_import_menu()
 menu = p._import_menu
 acts = [a.text() for a in menu.actions()] if menu is not None else []
-check("7a 菜单两项",
-      acts == ["从文件夹导入…", "从 zip 文件导入…"], str(acts))
+check("7a 菜单三项（文件夹 / zip / 工作台包）",
+      acts == ["从文件夹导入…", "从 zip 文件导入…",
+               "从工作台包导入（.cbench）…"], str(acts))
 menu.close()
 pump(0.2)
 

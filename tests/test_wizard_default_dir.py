@@ -137,6 +137,8 @@ def main():
             print("  - " + f)
         sys.exit(1)
     print("ALL PASS")
+    sys.stdout.flush()
+    os._exit(0)          # 收尾有 QThread 存活，正常退出会 abort（127）
 
 
 if __name__ == "__main__":

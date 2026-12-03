@@ -19,7 +19,10 @@ config.json
 # ---- 临时/测试 ----
 *.log
 v5_*.png
-test_*.py
+# 只忽略**根目录**的临时脚本。原先写成全局 `test_*.py`，结果 tests/ 下 22 个
+# 回归用例被静默忽略、从没入库（别人 clone 下来根本跑不到）——2026-12 修正
+/test_*.py
+!tests/test_*.py
 temp/
 # 上面的 test_*.py 只针对根目录临时脚本；这些回归用例必须入库
 !tests/test_feedback.py

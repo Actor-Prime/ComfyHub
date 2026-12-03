@@ -53,7 +53,8 @@ def make_run(detect, post):
 captured = {}
 
 
-def fake_pip_install(python_exe, pkgs, index_url, log=print, extra=None, timeout=5400):
+def fake_pip_install(python_exe, pkgs, index_url, log=print, extra=None,
+                     timeout=5400, prog=None):
     captured["extra"] = list(extra or [])
     captured["pkgs"] = list(pkgs)
     return True
@@ -135,7 +136,7 @@ dl_calls = []
 
 
 def fake_download_multi(srcs, dest, log=print, max_retry=8, proxy="",
-                        expected_sha=None, timeout=20):
+                        expected_sha=None, timeout=20, control=None):
     dl_calls.append((list(srcs), dest, expected_sha))
     with open(dest, "wb") as f:
         f.write(b"wheel-bytes")

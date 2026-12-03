@@ -161,9 +161,13 @@ class ToolbenchPage(QWidget):
         b_dir.clicked.connect(lambda _c=False, x=bid: self._open_dir(x))
         b_log = QPushButton(T("查看日志"))
         b_log.clicked.connect(lambda _c=False, x=bid: self._view_log(x))
+        b_exp = QPushButton(T("导出"))
+        b_exp.setToolTip(T("打包成 .cbench 工作台包，可在别的电脑导入"
+                           "（含网页界面与绑定工作流）"))
+        b_exp.clicked.connect(lambda _c=False, x=bid, b=bench: self._export(x, b))
         b_del = QPushButton(T("删除"))
         b_del.clicked.connect(lambda _c=False, x=bid: self._delete(x))
-        for b in (b_start, b_web, b_dir, b_log, b_del):
+        for b in (b_start, b_web, b_dir, b_log, b_exp, b_del):
             h1.addWidget(b)
         v.addLayout(h1)
 
@@ -212,6 +216,7 @@ class ToolbenchPage(QWidget):
             "root": card, "dot": dot, "name": name, "status": status,
             "desc": desc, "meta": meta, "wf": lb_wf, "start": b_start,
             "web": b_web, "dir": b_dir, "log": b_log, "del": b_del,
+            "exp": b_exp,
         }
         return card
 
@@ -304,11 +309,72 @@ class ToolbenchPage(QWidget):
             return []
         return [r for r in req if str(r["file"]).lower() not in have]
 
+    def _dep_inst(self, bench: dict) -> dict:
+        """工具台依赖的实例（depends_inst → 配置里的实例）；没有则 {}"""
+        dep = str((bench or {}).get("depends_inst") or "")
+        if not dep:
+            return {}
+        for i in (self.cfg.get("instances") or []):
+            if isinstance(i, dict) and str(i.get("id") or "") == dep:
+                return i
+        return {}
+
+    def _inst_running(self, inst: dict) -> bool:
+        """实例是否在跑（走 ProcManager 的缓存态，**不发 HTTP**，不卡 UI）
+
+        缓存最多错一拍（≤2s）：真在跑却被判未运行，最多多弹一次窗，用户点
+        「启动实例并继续」时 ensure_instance 会先探活、已就绪就零等待。
+        """
+        procs = getattr(self.mainwin, "procs", None)
+        if procs is None or not inst:
+            return False
+        try:
+            return bool(procs.is_running(inst))
+        except Exception:               # noqa: BLE001 - 判不了当未运行
+            return False
+
+    def _ask_start_inst(self, bench: dict, inst: dict) -> str:
+        """实例没运行时三选一（2026-12-03 客户需求）→ start / bench / cancel"""
+        box = QMessageBox(self)
+        box.setWindowTitle(T("实例未运行"))
+        box.setIcon(QMessageBox.Warning)
+        box.setText(T("工具台「%s」依赖 ComfyUI 实例「%s」，但它现在没有运行。")
+                    % (bench.get("name") or "", inst.get("name") or ""))
+        box.setInformativeText(
+            T("直接启动工具台的话，网页能打开，但出图会全部失败。"))
+        b_start = box.addButton(T("启动实例并继续"), QMessageBox.AcceptRole)
+        b_bench = box.addButton(T("只启工具台"), QMessageBox.DestructiveRole)
+        box.addButton(T("取消"), QMessageBox.RejectRole)
+        box.setDefaultButton(b_start)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is b_start:
+            return "start"
+        if clicked is b_bench:
+            return "bench"
+        return "cancel"
+
     def _start(self, bench: dict):
         """启动四步全在 worker 线程（ToolbenchStartWorker → ops.start）"""
         bid = str(bench.get("id") or "")
         if not bid or bid in self._starting:
             return
+        # ---- 0. 依赖实例是否在跑（2026-12-03）----
+        # 实例没起来就启工具台，等于交付一个「网页能开、出图全失败」的东西；
+        # 客户就是这么踩坑的。这里先问一句，选「启动实例并继续」时由 worker
+        # 拉起实例并等 HTTP 就绪，就绪后才走后面四步。
+        inst = self._dep_inst(bench)
+        ensure_inst = None
+        if inst and not self._inst_running(inst):
+            choice = self._ask_start_inst(bench, inst)
+            if choice == "cancel":
+                return
+            if choice == "start":
+                ensure_inst = inst
+            else:
+                show_toast(self.window(),
+                           T("已跳过启动实例：工具台能打开，但出图会失败"),
+                           "info")
         # 缺模型不拦启动（页面能打开、能看参数），但必须当场说清，别让人
         # 对着「出图失败」猜是软件坏了
         miss = self._missing_now(bench)
@@ -332,7 +398,10 @@ class ToolbenchPage(QWidget):
         self._starting.add(bid)
         self._statuses[bid] = "starting"
         self._apply_statuses()
-        w = ToolbenchStartWorker(bench, open_browser=True)
+        w = ToolbenchStartWorker(bench, open_browser=True,
+                                 ensure_inst=ensure_inst,
+                                 ensure_procs=getattr(self.mainwin, "procs", None))
+        w.sig_step.connect(lambda s: show_toast(self.window(), str(s), "info"))
         w.sig_done.connect(lambda res, x=bid: self._on_started(x, res))
         swap_worker(self, "_w_start", w)
         w.start()
@@ -380,8 +449,10 @@ class ToolbenchPage(QWidget):
         menu = QMenu(self)
         act_folder = menu.addAction(T("从文件夹导入…"))
         act_zip = menu.addAction(T("从 zip 文件导入…"))
+        act_pack = menu.addAction(T("从工作台包导入（.cbench）…"))
         act_folder.triggered.connect(lambda _c=False: self._import_folder())
         act_zip.triggered.connect(lambda _c=False: self._import_zip())
+        act_pack.triggered.connect(lambda _c=False: self._import_pack())
         self._import_menu = menu           # 持引用防 GC（popup 非模态）
         anchor = getattr(self, "b_import", None) or self
         menu.popup(anchor.mapToGlobal(anchor.rect().bottomLeft()))
@@ -410,6 +481,130 @@ class ToolbenchPage(QWidget):
         show_toast(self.window(),
                    T("导入成功") + " · " + str(bench.get("name") or ""), "ok")
         self.on_show()
+
+    # ---------------------------------------------------------------- 工作台包
+    def _import_pack(self):
+        from app import toolbench_pack as pack
+        src, _f = QFileDialog.getOpenFileName(
+            self, T("导入工作台包"), "",
+            "ComfyHub %s (*%s)" % (T("工作台包"), pack.EXT))
+        if not src:
+            return
+        self._do_import_pack(src)
+
+    def _do_import_pack(self, src: str):
+        """解密 → 校验 → 问绑定哪个实例 → 落盘入册（失败零残留）"""
+        from app import toolbench_pack as pack
+        try:
+            pending = pack.PendingPack(src)
+        except pack.PackError as e:
+            QMessageBox.warning(self, T("导入失败"), str(e)[:400])
+            return
+        except Exception as e:          # noqa: BLE001 - 任何异常都要给人话
+            QMessageBox.warning(self, T("导入失败"), str(e)[:400])
+            return
+        try:
+            prev = pending.preview()
+            picked = self._ask_pack_bind(prev)
+            if picked is None:          # 用户取消
+                pending.discard()
+                return
+            bench = pending.commit(picked)
+        except pack.PackError as e:
+            QMessageBox.warning(self, T("导入失败"), str(e)[:400])
+            return
+        except Exception as e:          # noqa: BLE001
+            QMessageBox.warning(self, T("导入失败"), str(e)[:400])
+            return
+        show_toast(self.window(),
+                   T("导入成功") + " · " + str(bench.get("name") or ""), "ok")
+        self.on_show()
+
+    def _ask_pack_bind(self, prev: dict):
+        """导入确认：显示包信息 + 选一个本机实例绑定。
+
+        返回 ""（暂不绑定）/ 实例 id / None（取消）。
+        包里记的 depends_inst 是**源机器**的实例 id，换台电脑必然对不上，
+        所以这里必须重选；不选也能导入，只是启动时会提示实例缺失。
+        """
+        from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(T("导入工作台包"))
+        dlg.setMinimumWidth(460)
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(18, 16, 18, 14)
+        v.setSpacing(9)
+
+        lb = QLabel(T("名称：") + (prev.get("name") or "—"))
+        lb.setWordWrap(True)
+        v.addWidget(lb)
+        detail = []
+        if prev.get("workflow"):
+            detail.append(T("工作流：") + str(prev["workflow"])
+                          + (T("（需要 %d 个模型）") % prev["requires"]
+                             if prev.get("requires") else ""))
+        if prev.get("files"):
+            detail.append(T("文件：") + T("%d 个") % int(prev["files"]))
+        if prev.get("exported_at"):
+            detail.append(T("导出于：") + str(prev["exported_at"]))
+        if detail:
+            lb2 = QLabel("　·　".join(detail))
+            lb2.setWordWrap(True)
+            lb2.setStyleSheet("color:#7f8894; font-size:11px;")
+            v.addWidget(lb2)
+
+        v.addWidget(QLabel(T("绑定到哪个 ComfyUI 实例？")))
+        cb = QComboBox()
+        cb.addItem(T("暂不绑定（导入后在卡片上再说）"), "")
+        insts = [i for i in (self.cfg.get("instances") or [])
+                 if isinstance(i, dict) and i.get("id")]
+        for i in insts:
+            cb.addItem(str(i.get("name") or i.get("id")), str(i.get("id")))
+        # 同一台机器重复导入时，包里记的实例 id 可能正好对得上 → 默认选中它
+        old = str(prev.get("depends_inst") or "")
+        if old:
+            hit = cb.findData(old)
+            if hit > 0:
+                cb.setCurrentIndex(hit)
+        elif len(insts) == 1:
+            cb.setCurrentIndex(1)       # 只有一个实例 → 默认就绑它
+        v.addWidget(cb)
+
+        lb3 = QLabel(T("工作流与网页界面都在包里，导入后点「启动」即可打开。"))
+        lb3.setWordWrap(True)
+        lb3.setStyleSheet("color:#7f8894; font-size:11px;")
+        v.addWidget(lb3)
+
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText(T("导入"))
+        bb.button(QDialogButtonBox.Cancel).setText(T("取消"))
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        v.addWidget(bb)
+        if not dlg.exec():
+            return None
+        return str(cb.currentData() or "")
+
+    def _export(self, bid: str, bench: dict):
+        """把工具台导出成 .cbench（含网页界面 + 绑定工作流）"""
+        from app import toolbench_pack as pack
+        name = str((bench or {}).get("name") or bid or "toolbench")
+        safe = "".join(ch for ch in name
+                       if ch not in '\\/:*?"<>|').strip() or bid
+        dest, _f = QFileDialog.getSaveFileName(
+            self, T("导出工作台"), safe + pack.EXT,
+            "ComfyHub %s (*%s)" % (T("工作台包"), pack.EXT))
+        if not dest:
+            return
+        res = pack.export_bench(bench or reg.get(bid), dest)
+        if not res.get("ok"):
+            QMessageBox.warning(self, T("导出失败"), str(res.get("msg") or ""))
+            return
+        show_toast(self.window(),
+                   T("已导出 %d 个文件（%s KB）")
+                   % (int(res.get("files") or 0),
+                      max(1, int(res.get("bytes") or 0) // 1024)), "ok")
 
     # ---------------------------------------------------------------- 生成
     def _open_gen(self, _checked: bool = False):

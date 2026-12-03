@@ -445,25 +445,58 @@ class ToolbenchStartWorker(QThread):
 
     结果 dict：{ok, port, pid, msg, warn}（warn=依赖实例侧提示，不影响 ok）。
     python_exe 为空 → start 内部走 resolve_python() 三级回落。
+
+    0.8.47：传了 ensure_inst + ensure_procs 时，**先**确保依赖实例在跑
+    （没跑就拉起并等 HTTP 就绪），再走四步。实例没起来就直接失败返回，
+    不再产出一个「网页能开、出图全失败」的工具台。
     """
 
     sig_done = Signal(dict)
+    sig_step = Signal(str)          # 阶段文案（等实例就绪时给用户看）
 
     def __init__(self, bench, open_browser: bool = True,
-                 python_exe: str = "", parent=None):
+                 python_exe: str = "", ensure_inst=None, ensure_procs=None,
+                 ensure_timeout: float = 90.0, parent=None):
         super().__init__(parent)
         self.bench = dict(bench or {})
         self.open_browser = bool(open_browser)
         self.python_exe = str(python_exe or "")
+        self.ensure_inst = ensure_inst if isinstance(ensure_inst, dict) else None
+        self.ensure_procs = ensure_procs
+        self.ensure_timeout = float(ensure_timeout or 90.0)
 
     def run(self):
         from app import toolbench_ops as ops
+        pre = {"ok": True, "msg": "", "warn": ""}
+        if self.ensure_inst and self.ensure_procs is not None:
+            try:
+                pre = ops.ensure_instance(
+                    self.bench, self.ensure_procs,
+                    timeout_s=self.ensure_timeout,
+                    prog=lambda s: self.sig_step.emit(str(s)))
+            except Exception as e:      # noqa: BLE001 - 后台线程不能死
+                pre = {"ok": False, "msg": "准备实例时出错：%s" % e,
+                       "warn": ""}
+            if not pre.get("ok"):
+                # 实例没就绪 → 不启工具台（否则又是一开就不能用）
+                self.sig_done.emit({
+                    "ok": False, "port": int(self.bench.get("port") or 0),
+                    "pid": 0, "msg": str(pre.get("msg") or "实例未就绪"),
+                    "warn": ""})
+                return
         try:
             res = ops.start(self.bench, self.python_exe,
                             open_browser=self.open_browser)
         except Exception as e:          # noqa: BLE001 - 后台线程不能死
             res = {"ok": False, "port": int(self.bench.get("port") or 0),
                    "pid": 0, "msg": str(e)[:300], "warn": ""}
+        if isinstance(res, dict):
+            _pre_msg = str(pre.get("msg") or "")
+            if pre.get("warn") and not res.get("warn"):
+                res["warn"] = str(pre.get("warn"))
+            if _pre_msg and res.get("ok"):
+                # 「已启动实例 X · 已启动」读着重复，拼一下更自然
+                res["msg"] = _pre_msg + " · " + str(res.get("msg") or "")
         self.sig_done.emit(res)
 
 

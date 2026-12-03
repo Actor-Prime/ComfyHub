@@ -60,6 +60,17 @@ from PySide6.QtWidgets import QApplication
 app = QApplication(sys.argv[:1])
 from app.ui.main_window import MainWindow
 
+# 干净机器上没有实例 → current_inst() 为 None，先把用例需要的东西备齐
+from app.config import load_config, save_config    # noqa: E402
+import tempfile                                     # noqa: E402
+_cfg0 = load_config()
+if not (_cfg0.get("instances") or []):
+    _d = os.path.join(tempfile.gettempdir(), "chub_webtest")
+    os.makedirs(_d, exist_ok=True)
+    _cfg0.setdefault("instances", []).append(
+        {"id": "inst_webtest", "name": "WEBTEST", "comfyui_path": _d,
+         "python_path": sys.executable, "port": 8188})
+    save_config(_cfg0)
 win = MainWindow()          # 故意不 show()：孤儿检查 isVisible 守卫不弹窗
 assert win.current_inst() is not None, "测试机需至少一个实例配置"
 page = win.comfyui_page

@@ -160,6 +160,93 @@ def _backfill_pid(bench: dict) -> int:
     return new
 
 
+# ============================ 依赖实例（0.8.47） ============================
+
+_INST_BOOT_WAIT = 20.0      # 进程活着（pid 在）最多等多久
+_INST_READY_WAIT = 90.0     # HTTP 就绪最多等多久——模型加载几十秒是常态
+
+
+def instance_ready(inst: dict, timeout: float = 3.0) -> bool:
+    """依赖实例的 HTTP 是否**真的就绪**（本机探 127.0.0.1，远程/隧道探 api_base）
+
+    只探 TCP 会把「端口被别的程序占着」当成实例在跑（0.8.39 的老坑），
+    所以统一走 api_base.probe()：GET /system_stats 且响应里有 ComfyUI 特征字段。
+    """
+    if not isinstance(inst, dict) or not inst.get("id"):
+        return False
+    try:
+        from app.api_base import probe
+        return bool(probe(inst, timeout=timeout))
+    except Exception:               # noqa: BLE001 - 探活异常一律当未就绪
+        return False
+
+
+def ensure_instance(bench: dict, procs, timeout_s: float = _INST_READY_WAIT,
+                    prog=None) -> dict:
+    """启动工具台**之前**确保依赖实例在跑（未跑则拉起并等就绪）。
+
+    为什么要有这一步（2026-12-03 客户现场）：旧流程里 `_inject_step` 只在实例
+    「配置里存在」时注入 tool.url，实例根本没启动也照常把工具台拉起来 ——
+    网页能打开、界面正常，但每张图都失败，客户以为工具台坏了。
+
+    返回 {ok, msg, warn, started}：
+      · 无 depends_inst（纯前端工具台）→ ok=True，什么都不做；
+      · 实例已从配置里删掉 → ok=True + warn（仍允许降级启动，别把人卡死）；
+      · 已在跑且 HTTP 就绪 → ok=True，零等待；
+      · 拉起后进程没起来 / 起来了但 HTTP 超时 → ok=False（**别再启工具台**，
+        否则又是「能开不能用」）。
+    """
+    dep = str((bench or {}).get("depends_inst") or "")
+    if not dep:
+        return {"ok": True, "msg": "", "warn": "", "started": False}
+    inst = _lookup_inst(dep)
+    if not inst:
+        return {"ok": True, "msg": "", "started": False,
+                "warn": "依赖实例已不存在，工具台将降级启动"}
+    if instance_ready(inst):
+        return {"ok": True, "msg": "", "warn": "", "started": False}
+    if procs is None:               # 测试替身/无主窗时别硬拦
+        return {"ok": True, "msg": "", "started": False,
+                "warn": "未拿到实例管理器，未启动实例"}
+    name = str(inst.get("name") or dep)
+    if callable(prog):
+        prog("正在启动 ComfyUI 实例「%s」…" % name)
+    try:
+        procs.get(inst).start(inst, open_browser=False)
+    except Exception as e:          # noqa: BLE001 - 人话报给调用方
+        return {"ok": False, "msg": "启动实例失败：%s" % e,
+                "warn": "", "started": False}
+
+    # ① 先等进程活着（Popen 成功 ≠ 能起来：缺依赖会秒退）
+    deadline = time.time() + min(_INST_BOOT_WAIT, max(1.0, timeout_s))
+    alive = False
+    while time.time() < deadline:
+        try:
+            if procs.is_running(inst):
+                alive = True
+                break
+        except Exception:           # noqa: BLE001
+            pass
+        time.sleep(0.5)
+    if not alive:
+        return {"ok": False, "started": True, "warn": "",
+                "msg": "实例「%s」没有启动成功（常见原因：Python 路径无效、"
+                       "端口被占用）" % name}
+
+    # ② 再等 HTTP 就绪（模型导入/编译可能要几十秒）
+    if callable(prog):
+        prog("实例已启动，正在等待 ComfyUI 就绪…")
+    deadline = time.time() + max(1.0, timeout_s)
+    while time.time() < deadline:
+        if instance_ready(inst, timeout=3.0):
+            return {"ok": True, "msg": "已启动实例「%s」" % name,
+                    "warn": "", "started": True}
+        time.sleep(1.0)
+    return {"ok": False, "started": True, "warn": "",
+            "msg": "实例「%s」已启动但 %d 秒内没有就绪（可能还在加载模型），"
+                   "稍后再启动工具台" % (name, int(timeout_s))}
+
+
 # ============================ 启动（四步） ============================
 
 def start(bench: dict, python_exe: str, open_browser: bool = True) -> dict:

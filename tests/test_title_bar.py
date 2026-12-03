@@ -106,7 +106,10 @@ def main():
     check("左上角热区在原点", g["tl"].geometry().topLeft().manhattanLength() == 0)
     check("右下角热区贴右下角", g["br"].geometry().bottomRight()
           .x() >= W - 1 and g["br"].geometry().bottomRight().y() >= H - 1)
-    win.close()
+    # 无头环境：closeEvent 会弹「退出/最小化」模态框，直接放过
+    win.cfg.setdefault("settings", {})["close_behavior"] = "close"
+    win._quit_direct = True
+    win.hide()
 
     print()
     print("PASS %d / FAIL %d" % (PASS, FAIL))

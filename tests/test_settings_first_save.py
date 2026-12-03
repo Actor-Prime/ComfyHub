@@ -86,12 +86,18 @@ def main():
     captured.clear()
     cfg2 = {"instances": [], "settings": {"theme": "dark", "ai_max_tokens": 4000}}
     page2 = sp.SettingsPage(cfg2, FakeMain())
-    page2.sp_ai_max.setValue(8000)
+    # 0.8.47：「最大输出」搬进「添加模型」弹窗（每个模型各一份），页面上
+    # 仍在 AI 分组里的可改项换成「上下文条数」，验证的意图不变：
+    # 老配置有真值时，页面上真实改动必须被认出来。
+    _i_ctx = next((i for i in range(page2.cb_ai_ctx.count())
+                   if page2.cb_ai_ctx.itemData(i) == 40), -1)
+    check("找到 40 条上下文选项", _i_ctx >= 0, _i_ctx)
+    page2.cb_ai_ctx.setCurrentIndex(_i_ctx)
     page2._save()
-    check("识别到最大输出改动", bool(captured))
+    check("识别到上下文条数改动", bool(captured))
     if captured:
         txt = str(captured[0])
-        check("改动项含最大输出", "最大输出" in txt, txt[:200])
+        check("改动项含上下文条数", "上下文条数" in txt, txt[:200])
 
     print()
     if FAILS:

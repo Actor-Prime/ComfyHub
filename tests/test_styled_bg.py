@@ -134,7 +134,10 @@ def main():
     check("ModelCard 源码里设了 WA_StyledBackground",
           "WA_StyledBackground" in src)
 
-    win.close()
+    # 无头环境：closeEvent 会弹「退出/最小化」模态框，直接放过
+    win.cfg.setdefault("settings", {})["close_behavior"] = "close"
+    win._quit_direct = True
+    win.hide()
 
     print(f"\n===== 卡片圆角 =====\n通过 {PASS} / 失败 {FAIL}")
     sys.exit(1 if FAIL else 0)

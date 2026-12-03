@@ -163,7 +163,7 @@ def main():
     except ValueError:
         check("空地址抛 ValueError", True)
 
-    # ---------- D. UI ----------
+    # ---------- D. UI（0.8.47 起：已保存列表 + 添加模型弹窗）----------
     print("== D. UI 联动 ==")
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication(sys.argv)
@@ -173,10 +173,38 @@ def main():
         cfg = {"settings": dict(settings)}
         return SettingsPage(cfg, None)
 
-    # D0 下拉结构：三段分组 + 标题项不可选 + 每项都能定位到 data
+    def make_dlg(prof):
+        from app.ui.ai_model_dialog import AiModelDialog
+        return AiModelDialog(None, prof)
+
+    # D0 设置页结构：旧的扁平供应商下拉已下线，改成「列表 + 添加模型」
     pg0 = make_page({})
-    combo = pg0.cb_ai_provider
-    # 分隔线（insertSeparator）同样是 data=None 且文本为空，要和标题分开数
+    check("设置页不再有旧扁平供应商下拉", not hasattr(pg0, "cb_ai_provider"))
+    check("设置页不再有旧扁平模型下拉", not hasattr(pg0, "cb_ai_model"))
+    check("有已保存模型列表", hasattr(pg0, "plist"))
+    check("有「+ 添加模型」按钮",
+          pg0.b_ai_add.text() == "+ 添加模型", pg0.b_ai_add.text())
+    # 完全没配过 AI → 列表空着（不硬造一条假配置），靠「+ 添加模型」起步
+    check("空配置不硬造配置", len(pg0._profs) == 0, str(len(pg0._profs)))
+    check("空配置列表为空", pg0.plist._v.count() == 0,
+          str(pg0.plist._v.count()))
+    check("空配置也能点添加", pg0.b_ai_add.isEnabled())
+
+    # D1 旧配置（只有扁平键）→ 自动迁成一条，且字段不丢
+    pg = make_page({"ai_base_url": "https://api.deepseek.com/v1",
+                    "ai_model": "deepseek-v4-pro", "ai_api_key": "sk-x"})
+    p0 = pg._profs[0]
+    check("旧配置迁出一条", len(pg._profs) == 1, str(len(pg._profs)))
+    check("旧配置的模型名迁进来", p0.get("model") == "deepseek-v4-pro",
+          str(p0.get("model")))
+    check("旧配置的地址迁进来",
+          "deepseek" in str(p0.get("base_url")), str(p0.get("base_url")))
+    check("旧配置按域名认出供应商", p0.get("provider") == "deepseek",
+          str(p0.get("provider")))
+
+    # D2 弹窗：供应商下拉三段分组 + 标题不可选 + 可选项都有 id
+    dlg0 = make_dlg({})
+    combo = dlg0.cb_prov
     titles = [combo.itemText(i) for i in range(combo.count())
               if combo.itemData(i) is None and combo.itemText(i)]
     seps = [i for i in range(combo.count())
@@ -192,101 +220,85 @@ def main():
           all(combo.itemData(i) for i in range(combo.count())
               if combo.itemData(i) is not None))
 
-    # D1 旧配置无 ai_provider，地址是 deepseek → 自动落到 DeepSeek 预设
-    pg = make_page({"ai_base_url": "https://api.deepseek.com/v1",
-                    "ai_model": "deepseek-v4-pro", "ai_api_key": "sk-x"})
-    check("旧配置按域名落到 DeepSeek 预设",
-          pg.cb_ai_provider.currentData() == "deepseek", pg.cb_ai_provider.currentData())
-    check("预设下地址只读", pg.ed_ai_base.isReadOnly())
-    check("预设下地址=预设值",
-          pg.ed_ai_base.text().rstrip("/") == "https://api.deepseek.com/v1",
-          pg.ed_ai_base.text())
-    check("存档模型名保留（不被预设默认覆盖）",
-          pg.cb_ai_model.currentText() == "deepseek-v4-pro", pg.cb_ai_model.currentText())
-    check("提示语非空", pg.lb_ai_prov_hint.text().strip() != "")
+    # D3 编辑已保存的配置 → 弹窗预填原值（不是空白表单）
+    dlg = make_dlg(dict(p0))
+    check("弹窗按存档预选供应商", dlg.cb_prov.currentData() == "deepseek",
+          str(dlg.cb_prov.currentData()))
+    check("弹窗预填地址",
+          dlg.ed_base.text().rstrip("/") == "https://api.deepseek.com/v1",
+          dlg.ed_base.text())
+    check("弹窗预填模型名（不被预设默认覆盖）",
+          dlg.cb_model.currentText() == "deepseek-v4-pro",
+          dlg.cb_model.currentText())
+    check("弹窗有供应商提示语", dlg.lb_hint.text().strip() != "")
 
-    # D2 切到智谱：地址换、模型换、地址仍只读
-    i = pg.cb_ai_provider.findData("zhipu")
-    pg.cb_ai_provider.setCurrentIndex(i)
+    # D4 切到智谱：地址换、候选模型换成该家
+    dlg.cb_prov.setCurrentIndex(dlg.cb_prov.findData("zhipu"))
     check("切智谱 → 地址自动换",
-          pg.ed_ai_base.text().rstrip("/") == "https://open.bigmodel.cn/api/paas/v4",
-          pg.ed_ai_base.text())
-    check("切智谱 → 模型换成该家默认",
-          pg.cb_ai_model.currentText() == "glm-4.7", pg.cb_ai_model.currentText())
-    check("切智谱 → 模型候选来自该家",
-          pg.cb_ai_model.count() == 3, str(pg.cb_ai_model.count()))
-    check("切智谱 → 地址仍只读", pg.ed_ai_base.isReadOnly())
+          dlg.ed_base.text().rstrip("/") == "https://open.bigmodel.cn/api/paas/v4",
+          dlg.ed_base.text())
+    check("切智谱 → 模型候选来自该家", dlg.cb_model.count() == 3,
+          str(dlg.cb_model.count()))
+    check("切智谱 → 地址仍可手改（自定义中转要用）",
+          not dlg.ed_base.isReadOnly())
 
-    # D3 切自定义：地址可编辑、内容保留
-    i = pg.cb_ai_provider.findData("custom")
-    pg.cb_ai_provider.setCurrentIndex(i)
-    check("自定义 → 地址可编辑", not pg.ed_ai_base.isReadOnly())
-    check("自定义 → 地址内容保留（不清空用户手上的）",
-          "bigmodel" in pg.ed_ai_base.text(), pg.ed_ai_base.text())
-    check("自定义 → 候选清空但仍可手输",
-          pg.cb_ai_model.count() == 0 and pg.cb_ai_model.isEditable())
+    # D5 切自定义：不清空用户手上的地址
+    dlg.cb_prov.setCurrentIndex(dlg.cb_prov.findData("custom"))
+    check("自定义 → 地址内容保留",
+          "bigmodel" in dlg.ed_base.text(), dlg.ed_base.text())
+    check("自定义 → 模型框可手输", dlg.cb_model.isEditable())
 
-    # D4 未知地址 → 自定义
-    pg2 = make_page({"ai_base_url": "https://my-relay.example.com/v1",
-                     "ai_model": "my-model"})
-    check("未知地址 → 自定义", pg2.cb_ai_provider.currentData() == "custom",
-          pg2.cb_ai_provider.currentData())
-    check("未知地址 → 地址可编辑且原样保留",
-          not pg2.ed_ai_base.isReadOnly()
-          and pg2.ed_ai_base.text() == "https://my-relay.example.com/v1",
-          pg2.ed_ai_base.text())
-
-    # D5 显式存过 ai_provider → 尊重存档（即使地址被手改过）
-    pg3 = make_page({"ai_provider": "mimo",
-                     "ai_base_url": "https://api.xiaomimimo.com/v1",
-                     "ai_model": "mimo-v2.6-flash"})
-    check("存档 ai_provider 被尊重", pg3.cb_ai_provider.currentData() == "mimo")
-    check("存档模型名保留", pg3.cb_ai_model.currentText() == "mimo-v2.6-flash")
-
-    # D6 空配置 → 自定义，全空
-    pg4 = make_page({})
-    check("空配置 → 自定义", pg4.cb_ai_provider.currentData() == "custom")
-    check("空配置 → 地址为空可编辑",
-          pg4.ed_ai_base.text() == "" and not pg4.ed_ai_base.isReadOnly())
+    # D6 未知地址 → 弹窗落到自定义
+    dlg2 = make_dlg({"base_url": "https://my-relay.example.com/v1",
+                     "model": "my-model"})
+    check("未知地址 → 自定义", dlg2.cb_prov.currentData() == "custom",
+          str(dlg2.cb_prov.currentData()))
+    check("未知地址 → 原样保留",
+          dlg2.ed_base.text() == "https://my-relay.example.com/v1",
+          dlg2.ed_base.text())
 
     # D7 国内厂商海外站：切过去要换成海外端点（Key 不通用，不能串）
-    pg5 = make_page({"ai_base_url": "https://api.moonshot.cn/v1",
-                     "ai_model": "kimi-k2.6"})
-    pg5.cb_ai_provider.setCurrentIndex(pg5.cb_ai_provider.findData("kimi_intl"))
+    dlg3 = make_dlg({"base_url": "https://api.moonshot.cn/v1",
+                     "model": "kimi-k2.6"})
+    dlg3.cb_prov.setCurrentIndex(dlg3.cb_prov.findData("kimi_intl"))
     check("切 Kimi 国际版 → 地址变 .ai（不是 .cn）",
-          pg5.ed_ai_base.text().rstrip("/") == "https://api.moonshot.ai/v1",
-          pg5.ed_ai_base.text())
-    check("切 Kimi 国际版 → 模型仍为 kimi-k2.6",
-          pg5.cb_ai_model.currentText() == "kimi-k2.6", pg5.cb_ai_model.currentText())
+          dlg3.ed_base.text().rstrip("/") == "https://api.moonshot.ai/v1",
+          dlg3.ed_base.text())
 
     # D8 候选为空的厂商（如 OpenRouter）：模型框空着但可手输，提示到位
-    pg6 = make_page({})
-    pg6.cb_ai_provider.setCurrentIndex(pg6.cb_ai_provider.findData("openrouter"))
-    check("OpenRouter → 候选空", pg6.cb_ai_model.count() == 0,
-          str(pg6.cb_ai_model.count()))
-    check("OpenRouter → 模型框仍可手输", pg6.cb_ai_model.isEditable())
+    dlg4 = make_dlg({})
+    dlg4.cb_prov.setCurrentIndex(dlg4.cb_prov.findData("openrouter"))
+    check("OpenRouter → 候选空", dlg4.cb_model.count() == 0,
+          str(dlg4.cb_model.count()))
+    check("OpenRouter → 模型框仍可手输", dlg4.cb_model.isEditable())
     check("OpenRouter → 提示里教了模型名格式",
-          "openai/gpt-5.4" in pg6.lb_ai_prov_hint.text(), pg6.lb_ai_prov_hint.text())
+          "openai/gpt-5.4" in dlg4.lb_hint.text(), dlg4.lb_hint.text())
 
     # ---------- E. 保存 ----------
-    print("== E. 保存写入 ai_provider ==")
+    print("== E. 保存写入配置库 + 回填扁平键 ==")
     from app.ui import changes_dialog
     changes_dialog.confirm_changes = lambda *a, **k: True
-    from app.config import save_config
     import app.ui.pages.settings_page as sp
     sp.save_config = lambda cfg: None       # 不落盘
     pg = make_page({"ai_base_url": "https://api.deepseek.com/v1"})
-    pg.cb_ai_provider.setCurrentIndex(pg.cb_ai_provider.findData("kimi"))
+    # 模拟「添加模型」弹窗确认后的内存改动
+    n = pg._ai_upsert({"provider": "kimi",
+                       "base_url": "https://api.moonshot.cn/v1",
+                       "api_key": "sk-k", "model": "kimi-k2.6"})
+    pg._ai_active = n["id"]
+    pg.ck_ai.setChecked(True)
     pg._save()
-    check("保存后 settings.ai_provider = kimi",
-          pg.cfg["settings"].get("ai_provider") == "kimi",
-          str(pg.cfg["settings"].get("ai_provider")))
-    check("保存后 ai_base_url = kimi 的地址",
-          "moonshot" in str(pg.cfg["settings"].get("ai_base_url")),
-          str(pg.cfg["settings"].get("ai_base_url")))
-    check("保存后 ai_model 落在候选内",
-          pg.cfg["settings"].get("ai_model") in ("kimi-k2.6", "kimi-k2-turbo-preview"),
-          str(pg.cfg["settings"].get("ai_model")))
+    st = pg.cfg["settings"]
+    check("保存写 ai_profiles（两条）", len(st.get("ai_profiles") or []) == 2,
+          str(len(st.get("ai_profiles") or [])))
+    check("保存写 ai_active", st.get("ai_active") == n["id"],
+          str(st.get("ai_active")))
+    check("扁平键回填 ai_provider=kimi", st.get("ai_provider") == "kimi",
+          str(st.get("ai_provider")))
+    check("扁平键回填 ai_base_url",
+          "moonshot" in str(st.get("ai_base_url")), str(st.get("ai_base_url")))
+    check("扁平键回填 ai_model", st.get("ai_model") == "kimi-k2.6",
+          str(st.get("ai_model")))
 
     # E2 老配置（缺 ai_provider 键）原样再保存 → 不该被判成「有改动」弹确认框
     #    （否则升级后第一次点保存就多一个骚扰弹窗）

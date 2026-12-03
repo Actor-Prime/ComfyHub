@@ -48,7 +48,10 @@ def _reg_key_exists(path):
 def _reg_cleanup():
     try:
         import winreg
+        # D 段会造一个「同发布者的别的产品」，不清掉的话父键非空、
+        # 下一轮 C 段的「空父键也删了」必红（测试自己污染自己）
         for sub in ("Software\\%s\\%s" % (TEST_ORG, TEST_APP),
+                    "Software\\%s\\OtherProduct" % TEST_ORG,
                     "Software\\%s" % TEST_ORG):
             try:
                 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, sub)

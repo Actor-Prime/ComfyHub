@@ -390,3 +390,305 @@ Range 请求正常返回 206，加入分段白名单。638MB 的包不再单连�
 
 顺手修掉 `tests/test_config_guard.py` 的陈旧断言：它要求 `instances` 逐字 round-trip，
 但 0.8.x 起 `_sanitize_instance` 会补默认字段 —— 现在只看 `id`（BOM 没让数据丢即可）。
+
+---
+
+# 九、旧账清理：五处「早就红着没人跑」的老问题
+
+这一版把上一轮盘点出来的历史欠账一次性清掉。**都不是新需求，都是老代码里的坑**，
+只是一直没人跑到那条断言，所以没人发现。
+
+## 1. `test_config_v0842.py` 硬编码版本号（16/17 红）
+
+旧断言写死 `APP_VERSION == "0.8.42"`。版本号从 0.8.43 起连续涨了十几个版本，
+但没人再跑这个文件 —— 一跑就 16 条红，看着像「版本管理崩了」，其实只是断言陈旧。
+
+改成**四处同步交叉校验**（这才是版本号真正该守的东西）：
+
+- `app/config.py` 的 `APP_VERSION` 必须是 `\d+\.\d+\.\d+` 三段式；
+- `installer/ComfyHub.nsi` 的 `!define APP_VERSION` 与它逐字相同；
+- 同文件的 `VIProductVersion` 是**四段式**（`0.8.47.0`），前三段必须对得上；
+- `packaging/installer.iss` 的 `MyAppVersion` 也要一致。
+
+现在 `20/20` 通过，而且以后每次改版本号，这四处漏一处就红。
+
+## 2. `test_models_page_flow.py` 吃真实 `APPDATA`
+
+旧写法直接 copy 真实 `%APPDATA%\ComfyHub\config.json` 去改 —— 在干净机器 / CI 上
+文件不存在就直接 `FileNotFoundError`，在开发机上又会污染真配置。
+
+改成 `tempfile.mkdtemp()` 造临时配置，把 `config.CONFIG_PATH` 换成它，
+`finally` 里还原模块属性。`9/9` 通过，跑完真配置一个字节都不动。
+
+## 3. `test_save_diff.py` 的 `FakeProcs` 缺 `is_own`
+
+`ProcManager` 后来加了 `is_own(inst)`（判断进程是不是自己拉起的）和 `running_pids()`，
+桩类没跟上，一跑到保存差异比对就 `AttributeError`。补齐两个方法，`9/9` 通过。
+
+## 4. `build_exe.bat` 不拷 `docs/` 进 dist
+
+打包出来的 `dist\ComfyHub\` 里没有 `docs\`，客户装完想看一眼说明/许可找不到文件。
+
+产物整理段加两行（只拷 `.md` / `.txt`，跳过 `docs\` 下 7.7MB 的截图）：
+
+```bat
+if not exist dist\ComfyHub\docs mkdir dist\ComfyHub\docs
+copy /y docs\*.md dist\ComfyHub\docs\ > nul
+copy /y docs\*.txt dist\ComfyHub\docs\ > nul
+```
+
+## 5. `install_args()` 缺 `--retries / --timeout`
+
+插件依赖补装走 pip，弱网/镜像抽风时 pip 默认只重试 5 次、每次 15 秒就放弃，
+客户现场经常看到「装到一半失败」。补上：
+
+```python
+"--retries", "5", "--timeout", "30"
+```
+
+`--disable-pip-version-check` / `--no-input` 一起带上（避免 pip 交互卡死后台线程）。
+
+## 测试
+
+`test_config_v0842` 20/20、`test_models_page_flow` 9/9、`test_save_diff` 9/9、
+`test_plugin_deps` 55/55。
+
+---
+
+# 十、工具台启动前先看实例在不在跑
+
+客户现场：点「启动」→ 浏览器打开工具台、界面一切正常 → 但**每张图都失败**。
+
+根因不是工具台坏了，是它依赖的那个 ComfyUI 实例**根本没启动**。旧流程只检查
+「配置里有没有这个实例」，有就注入 `tool.url` 照常启动 —— 交付了一个能开不能用的东西，
+而且用户完全看不出问题出在哪（页面没有报错，只是出图全红）。
+
+## 改后：先探活，没跑就问一句
+
+`ops.ensure_instance(bench, procs, timeout_s, prog)` 的判定顺序：
+
+1. 没配 `depends_inst` → 直接放行（纯前端工具台）；
+2. 实例 id 在配置里已经不存在（被人删了）→ 放行但**带警告**，别拿一个不存在的实例
+   把启动卡死；
+3. `api_base.probe(inst)` 已就绪 → 零等待；
+4. 否则 `procs.get(inst).start(inst, open_browser=False)` 拉起，**先等进程活**
+   （最多 20 秒），**再等 HTTP 就绪**（最多 90 秒，`/system_stats` 要能返回
+   `system` / `devices`）。
+
+探活特意不看「端口通不通」—— 端口被别的程序占着也会通，那样会把「实例没起来」
+误判成「在跑」。必须看到 `/system_stats` 的结构化响应才算就绪。
+
+界面上先弹三选一：
+
+- **启动实例并继续**（推荐）：拉起实例、等就绪，再启工具台；
+- **只启工具台**：照旧启动，但明确提示「出图会失败」；
+- **取消**：什么都不做。
+
+worker 侧：`ensure_instance` 失败就**不调 `ops.start`**，直接把原因回给页面。
+宁可不启动，也不给客户一个「能打开、全是错」的工具台。
+
+## 测试
+
+`tests/test_toolbench_inst_guard.py`（26 条）：probe 真/假/抛异常、无依赖、实例已删、
+已就绪零等待、拉起后成功、进程没起来、HTTP 就绪超时；worker 在 ensure 失败时
+不调 `ops.start`；页面三选一的三种分支（cancel 不启动、只启工具台不拉实例、
+启动实例并继续会把 `ensure_inst` 透传下去）。
+
+回归：`test_toolbench_ops` 66/66、`test_toolbench_registry` 85/85、
+`test_toolbench_ui` 92/92、`test_toolbench_wf` 27/27。
+
+---
+
+# 十一、AI 接入改成「已保存的模型列表 + 添加模型弹窗」
+
+客户截图（三家不同产品）：都是「上面一堆已保存的模型，下面一个『添加模型』按钮，
+点开弹窗填参数」。我们的旧界面是一组扁平输入框 —— 换一次供应商就得把地址、Key、
+模型名全部重填，想同时留着「本地 Ollama」和「官方 API」根本做不到。
+
+## 数据结构：配置库 + 回填扁平键
+
+新增 `settings["ai_profiles"]`（列表）与 `settings["ai_active"]`（当前用哪条）：
+
+```json
+{"id": "ap_xxx", "name": "DeepSeek", "provider": "deepseek",
+ "base_url": "...", "api_key": "enc:v1:...", "model": "deepseek-chat",
+ "think": "medium", "max_tokens": 4096,
+ "caps": {"tool": true, "vision": false, "checked_at": "..."}}
+```
+
+**下游零改动**：切换/保存时把生效那条**回填**到老的扁平键
+（`ai_provider` / `ai_base_url` / `ai_api_key` / `ai_model` / `ai_think` /
+`ai_max_tokens`），`ai_assist` / `ai_agent` / `ai_models` 全都不用改一行。
+
+`api_key` 走 `secret_store`（DPAPI，`enc:v1:` 前缀）—— 只有同一台机器的同一个
+Windows 用户能解，配置文件被拷走也读不出 Key。
+
+## 硬要求：必须能调工具 + 必须能识图
+
+客户原话：「接入的模型必须要求能调用 MCP 和识图的，要是不能识图和调用工具就要
+提示用户该模型不适合使用。」
+
+所以「添加模型」弹窗里加了**能力检测**（`ai_profiles.probe_caps`），发两次真实请求：
+
+1. 带一个工具定义（`get_weather`）+ 一句「查一下北京天气」→ 看模型会不会返回
+   `tool_calls`；
+2. 带一张 1×1 PNG → 看模型能不能描述图片内容。
+
+结果**三态**，这一条很关键：
+
+- `True` —— 实测支持；
+- `False` —— 4xx 且报错里点名 tool / image，**确认不支持**；
+- `None` —— 401 / 网络错 / 超时，**未验证**（不等于不支持，别冤枉人家）。
+
+两条都 `True` 才显示「适合使用」；任一项 `False` → 状态行红字「该模型不适合使用」，
+保存按钮改成「仍然保存」（用户硬要存也允许，但清楚知道后果）；只有 `None` →
+提示「还差几项没验证」，可以补测，不拦保存。
+
+## 测试
+
+`tests/test_ai_profiles.py`（53 条）：`normalize` / `from_flat` 迁移（老配置自动
+生成第一条）、`apply_active` 回填六个扁平键、增删改与「删掉当前使用中的那条」、
+`probe_caps` 的三态判定（401 → None、点名 tool → False、正常 → True）、
+`cap_text` / `unsuitable` 文案、词表可导入守卫。
+
+`tests/test_ai_conn.py` 第三段重写（29 条）、`test_toast`（弹窗版）、
+`test_lang_switch` 10/10、`test_config_sanitize` 13/13、`test_settings_first_save`。
+
+顺手补了 `i18n_en.py` 约 45 条新词条 —— 这次踩到一个坑：写词表时把 `\n` 写成了
+真换行，`EN_DICT` 直接语法错误，而 `app/i18n.py` 是 `try/except` 导入的，
+**整个英文界面静默退回中文**，不报错也不崩溃。所以加了一条守卫：词表必须能
+`import`，且带换行的键不能在源码里写成真换行。
+
+---
+
+# 十二、工具台打包 `.cbench`：导出能在别的电脑直接打开
+
+客户原话：「可以导出工作台，要打包成一个特殊格式（其实就是压缩包加密后然后改后缀，
+你看看叫什么后缀比较好）」「这个密码不是真的密码，而是只有我们软件能读到的专属格式」
+「必须要带有网页的 UI 样式，就是其他电脑导入这个工作台包，能直接打开对应的工作台」。
+
+后缀定名 **`.cbench`**（ComfyHub bench）。**不是**「zip 改后缀」—— 裸 zip 改后缀
+谁都能解开改一手再传出去，出了问题用户以为是我们发的。
+
+## 容器格式
+
+```
+[8 字节魔数 "CHBENCH1"] [1 字节格式版本] [12 字节 nonce] [AES-256-GCM 密文]
+```
+
+明文是**完整的 zip 包**（deflate），密钥由内置口令 + salt + 格式版本 SHA-256 派生：
+
+- 7-Zip / WinRAR 打不开（客户要「独属生态」，不让随手改）；
+- GCM 认证保证**改一个字节就报「文件已损坏」**，不会出现「改坏了还能导入一半」的脏状态；
+- 版本字节独立于密文，将来换格式能给出「版本 %d 不被支持」而不是「文件损坏」。
+
+顺带说明：`zipfile` 本身**不能写加密 zip**（`ZIP_CRYPT` 只有读能力），环境里也没有
+`pyzipper`，所以自研容器反而是最省事的路径。
+
+## 包里放什么
+
+```
+pack.json                   # 名称/端口/manifest/导出时间/工作流元数据/文件清单
+config.json app.py web/**   # 三件套 + 整个网页界面（html/css/js/图片）
+_pack/workflow/<名字>.json  # 绑定工作流的副本（源机器绝对路径换机必失效）
+```
+
+**不放**：`history/` `sessions/` `*cache*/` `logs/` `*.log` `*.pyc` `*.tmp` `*.part`
+`__pycache__` `.git` `node_modules` —— 别人的对话历史不该跟着包走，缓存换机器也没意义。
+工作流特意放在 `_pack/` 下，避免和工具台自己可能存在的 `workflow/` 目录撞名。
+
+## 导入：先预览，再选实例
+
+`PendingPack` 解到临时目录 → 弹框显示「名称 / 工作流 / 文件数 / 导出时间」→
+用下拉框选**本机**的哪个 ComfyUI 实例绑定（包里记的实例 id 是源机器的，换台电脑
+必然对不上，必须重选；只有一个实例时自动选中；也可以「暂不绑定」后面在卡片上设）。
+
+点「导入」才真正落盘：`reg.validate_dir` 校验三件套 → `shutil.move` 进
+`toolbenches/<新id>/` → 把工作流 `path` 改写成包内副本的新绝对路径 → 入册。
+任何一步失败都**零残留**（目录与临时目录全部清掉，注册表不动）。
+
+导出前也会先 `validate_dir` —— 目录被人手改坏的时候，别把坏的打出去。
+
+## 测试
+
+`tests/test_toolbench_pack.py`（86 条）：
+
+- **内容边界**：三件套与 `web/` 下 css/js/图片全在，`history` / `sessions` / `cache` /
+  `logs` / `*.pyc` / `*.tmp` 全部剔除；
+- **不是 zip**：魔数开头、`zipfile.is_zipfile()` 返回 False、导出目录里只有那一个文件；
+- **认证**：改密文 1 字节 / 改魔数 / 改版本 / 截断 / 裸 zip 改后缀 / 空文件，
+  六种非法输入全部拒绝且给的是人话；
+- **zip-slip**：包内 `../evil.txt` 被拦，临时目录零残留，逃逸文件没被写出；
+- **导入**：预览字段、绑定实例、工作流路径还原到新目录且 `isfile` 为真、`requires` 保留、
+  残包提交被拒且注册表不脏；
+- **客户硬要求**：导入后 `web/index.html` > 1KB、引用的 css/js 都存在、
+  `validate_dir` 通过 —— 也就是「点启动就能打开对应的工作台」。
+
+回归：`test_toolbench_ui` 92/92（顺手修掉两处陈旧断言：worker 桩缺 `sig_step`、
+导入菜单从两项变三项）。
+
+---
+
+# 十三、回归兜底：把「红了很久没人跑」的用例一次修绿
+
+全量 158 个用例，开工前 **130 绿 / 28 红**。逐条定位后 28 条全部转绿。这批红分三类，
+前两类是真该修的，第三类是环境/夹具问题 —— 但都说明「回归有洞」：没人跑的文件
+烂了半年也不会有人知道。
+
+## 一、本轮改动直接打破的（必须修）
+
+- `test_ai_provider_ui`：整段 D/E 还在找 `cb_ai_provider` / `cb_ai_model` ——
+  这两个扁平下拉这一版已经下线，搬进「添加模型」弹窗了。改写成新语义：
+  设置页不再有旧下拉、有 `plist` 与「+ 添加模型」、空配置不硬造配置、
+  弹窗三分组/预设地址/候选模型/自定义可编辑/海外站点，保存写 `ai_profiles` +
+  `ai_active` 并回填六个扁平键。**104 项**。
+- `test_ai_assistant`：`cb_ai_think` / `sp_ai_max` 同理，改测「弹窗里有思考强度三档
+  与最大输出」「设置页只留上下文条数」；12g/12h/12i 的「取消不写盘」改用上下文条数驱动。
+- `test_toolbench_ui`：worker 桩缺 `sig_step`（页面会 connect）、导入菜单从两项变三项、
+  卡片按钮从五个变六个（补导出按钮与 tooltip 断言）。**94 项**。
+
+## 二、早就红了、跟本轮无关的陈旧断言
+
+| 用例 | 病根 | 处理 |
+|---|---|---|
+| `test_theme_i18n` 6a | 两条工具提示从未进词表 | 补译文（`env_page` 修复进度窗、`settings_page` 日志打包） |
+| `test_ai_skills` | `workflow-build` 正文 1062 字 > 800 上限 | 压缩到 800 字，保留全部指令 |
+| `test_console_noise` | 默认色早已从 `#b8c2ce` 改成 `#d8dee6` | 更新断言 |
+| `test_chat_profile` | 桩 `lambda t:` 少了 `ts` 参数 | `lambda t, ts=0:` |
+| `test_instance_mount_ui` | `FakeProcs` 缺 `is_own` | 补 `is_own` / `running_pids` |
+| `test_torch_install_fix` | pip/download 桩少 `prog` / `control` 关键字 | 补上 |
+| `test_row_height` | 主窗表格数 8 → 9（新增一张表） | 8→9、总 12→13 |
+| `test_official_templates` | 用「名字唯一」判定重复，用户工作流与官方同名被冤枉 | 改判「同路径不重复收录」 |
+| `test_expert_ui` | 保存改成「只存真改动」后，没改动直接返回，清理旧残留那段走不到 | 先造一处真改动再保存 |
+| `test_fix_start` / `test_open_web` | 干净 `APPDATA` 下没有实例，用例自己 `assert` 死 | 补实例夹具（含 `python_path`） |
+
+## 三、无头环境限制（不是代码缺陷，但一直红着）
+
+- **关窗即卡死**（7 个用例：`nav_fit`、`nav_shared_ui`、`stat_icons`、`styled_bg`、
+  `title_bar`、`tools_dir`、`home_cards`、`ai_download_queue`）：`MainWindow.closeEvent`
+  在 `close_behavior=ask` 时会弹「退出 / 最小化到托盘」模态框，无头环境没人点 →
+  一直等到超时（表现是「跑了 4 分钟然后 exit 124」，看着像死循环）。统一改成
+  `close_behavior="close"` + `hide()`。
+- **收尾 abort**（`test_plugin_stats`、`test_torch_resume`、`test_local_llm_catalog`、
+  `test_wizard_default_dir`、`test_plugins_ui`、`test_local_llm`、`test_save_restart_gate`）：
+  断言全过（`52/52`、`ALL PASS`、`10/10`），但解释器退出时还有 QThread 对象存活，
+  Qt 打 `Destroyed while thread is still running` 并以 127 退出，或者直接在析构链里
+  段错误（139）—— 结果全对却判红。改成 flush 后 `os._exit()`
+  （同 `test_ai_provider_ui` 的老做法）。
+- **跟着实时数据/字体漂移的像素断言**：
+  `test_home_cards` 拿几秒前的 GPU 占用率去比进度条（GPU 是活的，值早变了）→ 改断言
+  「进度条 = 卡面显示的那个数字」（同源才是不变量）；`test_ai_no_hscroll` 要求正文宽度
+  与预算**逐像素相等**，但无头环境没有字体目录，边框/滚动条取整差 7px → 放宽到 ±8，
+  同时守住「所有正文宽度必须一致」。
+- **`test_models_file_flow`**：用 UI Automation 驱动**真实窗口**，需要 pywin32 与可见桌面。
+  缺依赖时显式打印 `SKIP` 并返回 0，不再抛 `ModuleNotFoundError` 冒充代码问题。
+- **`test_ui_state`**：D 段会造一个「同发布者的别的产品」注册表键，`_reg_cleanup` 没清 →
+  下一轮 C 段的「空的发布者父键也删了」必红（**测试自己污染自己**，只在第二次以后才红）。
+  补进清理清单；同时 `ui_state._purge_legacy_registry` 之前 `old` QSettings 句柄还活着就
+  去 `DeleteKey`，Windows 下会失败，改成先 `del old`。
+- **`test_qa_v0840_regress`**：把 `test_instance_mount_ui` / `test_save_diff` /
+  `test_open_web` 从「已知基线失败」清单里转正（基线只剩 `test_ui_state`，也已修）。
+
+> 结论一句话：这批红里**没有一个是产品功能坏了**，全是「断言过期 / 桩没跟上 / 无头环境
+> 弹模态框」。但它们合起来吃掉过一次完整的全量回归 —— 28 条红里有 12 条是超时，
+> 单这一项就让回归从 20 分钟拖到 50 分钟。
