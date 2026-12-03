@@ -143,12 +143,15 @@ class FixDialog(QDialog):
     因为 FixWorker._DL_RE / component_card 都在解析它。
     """
     STAGES = ("准备", "清理旧包", "下载组件", "安装组件", "装后验证")
+    # 修复还在跑的时候窗口被收起（「后台运行」/ 右上角 X）→ 通知页面提示去哪找回
+    sig_hidden = Signal()
 
     def __init__(self, title, parent=None):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setWindowModality(Qt.NonModal)
         self.resize(760, 430)
+        self._done = False               # finish() 之后收起窗口就不再提示「去后台找」
         # 2026-12-03 客户反馈「下载进度 0% 刷屏」：进度行从「每 2 秒追加一行」
         # 改成「单行原地刷新」，靠这个 tracker 算进度条/速度/ETA
         self._tracker = dl_progress.ProgressTracker()
@@ -192,8 +195,11 @@ class FixDialog(QDialog):
         self.pb.setFixedHeight(4)
         row.addWidget(self.pb, 1)
         self.b_close = QPushButton("后台运行")
-        self.b_close.setToolTip("关掉这个窗口不影响安装，装完会刷新检测结果")
-        self.b_close.clicked.connect(self.close)
+        # 2026-12-03 客户反馈：点「后台运行」窗口关掉后就再也打不开了（找不到安装进度）。
+        # 现在关窗只是隐藏（日志/进度都留在对象里），环境页顶部常驻「修复进度」入口。
+        self.b_close.setToolTip(
+            "关掉这个窗口不会中断安装；环境检测页顶部会出现「修复进度」，随时可再打开")
+        self.b_close.clicked.connect(self.hide)
         row.addWidget(self.b_close)
         v.addLayout(row)
 
@@ -270,7 +276,19 @@ class FixDialog(QDialog):
         cur.setPosition(end, QTextCursor.KeepAnchor)
         cur.insertText(new_text)
 
+    def hideEvent(self, ev):
+        """修复还在跑时窗口被收起 → 通知页面（提示用户去哪把进度找回来）
+
+        2026-12-03 客户反馈：点「后台运行」后窗口一关就再也打不开，只能干等
+        或者以为卡死。窗口现在只是 hide（对象和日志都留着），由环境页顶部的
+        「修复进度」按钮负责再打开；这里负责让用户当场知道这件事。
+        """
+        super().hideEvent(ev)
+        if not self._done:
+            self.sig_hidden.emit()
+
     def finish(self, ok, msg):
+        self._done = True
         self.pb.setProperty("status", "ok" if ok else "fail")
         self.pb.style().unpolish(self.pb)
         self.pb.style().polish(self.pb)
@@ -432,6 +450,14 @@ class EnvPage(QWidget):
         self.lb_inst.setStyleSheet("color:#9aa4b2;")
         bar.addWidget(self.lb_inst)
         bar.addStretch()
+        # 「修复进度」入口：修复开始即出现（哪怕进度窗被「后台运行」关掉），
+        # 完成后变成「修复完成 / 修复失败」，随时能把日志叫回来看
+        self.b_fixview = QPushButton("修复进度")
+        self.b_fixview.setVisible(False)
+        self.b_fixview.setCursor(Qt.PointingHandCursor)
+        self.b_fixview.setToolTip("重新打开修复进度窗口（后台安装仍在继续）")
+        self.b_fixview.clicked.connect(self._show_fix_dlg)
+        bar.addWidget(self.b_fixview)
         b_run = QPushButton("🔍 采集检测")
         b_run.setProperty("accent", True)
         b_run.clicked.connect(self._run_detect)
@@ -552,9 +578,62 @@ class EnvPage(QWidget):
         if len(self.row_descs) > 5:
             self.row_descs[5].setText(T(env_probe.driver_desc(vendor)))
 
+    def _set_fixview(self, text, kind=""):
+        """更新「修复进度」入口按钮（kind: "" / "success" / "danger"）"""
+        b = getattr(self, "b_fixview", None)
+        if b is None:
+            return
+        b.setText(text)
+        for prop in ("success", "danger"):
+            b.setProperty(prop, prop == kind)
+        b.style().unpolish(b)
+        b.style().polish(b)
+        b.setVisible(bool(text))
+
+    def _show_fix_dlg(self):
+        """把后台运行中的修复窗口重新叫回来（2026-12-03 客户反馈）
+
+        客户点「后台运行」后窗口消失，找不到安装进度，只能干等或强退。
+        现在窗口只 hide 不销毁，这个入口负责 show + 置顶。
+        """
+        dlg = getattr(self, "_fix_dlg", None)
+        if dlg is None:
+            self.b_fixview.setVisible(False)
+            return
+        try:
+            dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
+        except RuntimeError:        # 底层对象已回收（正常流程不该发生）
+            self._fix_dlg = None
+            self.b_fixview.setVisible(False)
+
+    def _on_fix_hidden(self):
+        """窗口被「后台运行」收起：当场告诉用户进度没丢、从哪再打开"""
+        try:
+            from app.ui.toast import show_toast
+            show_toast(
+                self.window(),
+                T("安装转到后台继续；环境检测页顶部的「修复进度」可随时再打开"),
+                "info")
+        except Exception:                       # noqa: BLE001
+            pass
+
+    def _on_fix_progress(self, pct, detail=""):
+        # 进度窗被关到后台后，这个按钮是页面上唯一能看见「还在动」的地方
+        try:
+            self._set_fixview(f"⏳ {T('修复进度')} {int(pct)}%")
+        except Exception:                       # noqa: BLE001
+            pass
+
     # ---------- 一键修复 ----------
     def _start_fix(self, idx, kind):
         """点「修复」→ 后台跑 bootstrap 的安装函数，进度刷到状态标签上"""
+        if self._fixing:
+            # 已在修复中：绝不起第二个线程（两个 pip 同时动同一个 site-packages
+            # 会把环境装坏），只把进度窗口叫回来
+            self._show_fix_dlg()
+            return
         inst = self._inst()
         if not inst:
             QMessageBox.information(self, "ComfyHub", "请先添加实例")
@@ -571,12 +650,15 @@ class EnvPage(QWidget):
         # 进度窗口：pip 输出逐行灌进去，用户能看见走到哪一步
         self._fix_dlg = FixDialog(
             "正在修复：" + env_probe.fix_title(idx, self._backend), self)
+        self._fix_dlg.sig_hidden.connect(self._on_fix_hidden)
         self._fix_dlg.show()
+        self._set_fixview("⏳ " + T("修复进行中"))
         w = FixWorker(idx, kind, inst)
         w.sig_log.connect(self._fix_dlg.add)
         w.sig_log.connect(self._on_fix_log)
         w.sig_stage.connect(self._fix_dlg.set_stage)
         w.sig_progress.connect(self._fix_dlg.set_progress)
+        w.sig_progress.connect(self._on_fix_progress)
         w.sig_done.connect(self._on_fix_done)
         swap_worker(self, "_fix_worker", w)
         w.start()   # 2026-11-09 修：漏了这行 → 线程永不启动，对话框永停「1/5 准备 0%」
@@ -594,13 +676,37 @@ class EnvPage(QWidget):
         self._fixing = False
         self._fix_idx = None
         dlg = getattr(self, "_fix_dlg", None)
+        visible = bool(dlg is not None and dlg.isVisible())
         if dlg is not None:
             dlg.finish(ok, msg)
         if idx < len(self.fix_btns):
             self.fix_btns[idx].setEnabled(True)
+        # 入口按钮留在页面上：完成/失败都能点回去看完整日志
+        self._set_fixview(("✅ " + T("修复完成")) if ok else ("❌ " + T("修复失败")),
+                          "success" if ok else "danger")
+        name = env_probe.fix_title(idx, self._backend)
         if not ok:
             self.rows[idx].setText(f"修复失败：{msg}"[:60])
             QMessageBox.warning(self, "修复失败", str(msg)[:500])
+        # 用户已经把进度窗关到后台 → 必须主动提示，别让他以为还在装
+        if not visible:
+            body = (f"修复完成 —— 点「{T('修复进度')}」查看日志" if ok
+                    else f"修复失败：{str(msg)[:60]}")
+            if self.window().isVisible():
+                try:
+                    from app.ui.toast import show_toast
+                    show_toast(self.window(), f"{name} {body}",
+                               "info" if ok else "error")
+                except Exception:               # noqa: BLE001
+                    pass
+            else:
+                # 主窗已缩到托盘：托盘气泡才看得见
+                fn = getattr(self.mainwin, "_notify", None)
+                if callable(fn):
+                    try:
+                        fn(name, body, err=not ok)
+                    except Exception:           # noqa: BLE001
+                        pass
         # 成败都重跑一遍检测，把真实结果刷出来
         self._run_detect()
 
@@ -608,6 +714,16 @@ class EnvPage(QWidget):
         inst = self._inst()
         if not inst:
             QMessageBox.information(self, "ComfyHub", "请先添加实例")
+            return
+        if self._fixing:
+            # 修复线程正在写 site-packages，此时并发探测 torch 会读到半装状态，
+            # 测出「未安装 / 损坏」误导用户；装完会自动重测，这里只提示
+            try:
+                from app.ui.toast import show_toast
+                show_toast(self.window(),
+                           T("正在修复中，完成后会自动重新检测"), "info")
+            except Exception:                   # noqa: BLE001
+                pass
             return
         for st in self.rows:
             st.setText("检测中…")

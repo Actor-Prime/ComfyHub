@@ -38,6 +38,7 @@ class _Toast(QFrame):
     def __init__(self, parent: QWidget, text: str, level: str, ms: int):
         super().__init__(parent)
         self.setObjectName("Toast")
+        self._text = str(text)       # 供测试/调试读回（QLabel 是局部变量）
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WA_StyledBackground, True)
         accent = _COLORS.get(level, _COLORS["info"])

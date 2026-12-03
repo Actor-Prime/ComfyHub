@@ -126,3 +126,6 @@ tools/.PKGINFO
 
 # AMD 显卡显示 ROCm 而不是 CUDA（2026-12-03 客户反馈「AMD 应该是 ROCm」）
 !tests/test_env_backend.py
+
+# 「后台运行」后还能重新打开修复窗口（2026-12-03 客户反馈「打不开了」）
+!tests/test_fix_reopen.py

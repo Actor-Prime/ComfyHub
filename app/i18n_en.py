@@ -986,6 +986,15 @@ EN_DICT = {
     "修复": "Fix",
     "修复中…": "Fixing…",
     "后台运行": "Run in background",
+    "修复进度": "Fix progress",
+    "修复完成": "Fix complete",
+    "修复失败": "Fix failed",
+    "修复进行中": "Fixing…",
+    "正在修复中，完成后会自动重新检测":
+        "A fix is running; the check re-runs automatically when it finishes",
+    "安装转到后台继续；环境检测页顶部的「修复进度」可随时再打开":
+        "The install continues in the background; use Fix progress at the top of "
+        "the Environment page to reopen it.",
     "全局 · 所有实例共用": "Global · shared by all instances",
     "已继承全局共享库：": "Inheriting shared library: ",
     "（原 models 目录仍会扫描，这里只挂本实例专用的）":
@@ -993,8 +1002,9 @@ EN_DICT = {
     "本实例的模型根目录（留空跟随 <根目录>/models）；下面的开关只挂本实例专用库，与「共享外挂库」叠加生效":
         "This instance's model root (leave empty to follow <root>/models). "
         "The switch below mounts an instance-only library and stacks with the shared library.",
-    "关掉这个窗口不影响安装，装完会刷新检测结果":
-        "Closing this window won't stop the install; results refresh when it finishes.",
+    "关掉这个窗口不会中断安装；环境检测页顶部会出现「修复进度」，随时可再打开":
+        "Closing this window won't stop the install; a Fix progress button stays "
+        "on the Environment page so you can reopen it anytime.",
     "准备中…": "Preparing…",
     # ---- 工作流「依赖清单 / 日志」双栏标题（2026-11-08）----
     "依赖清单": "Dependencies",
