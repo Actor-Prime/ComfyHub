@@ -23,20 +23,25 @@ class ScanWorker(QThread):
     sig_log = Signal(str)
     sig_done = Signal(dict)
 
-    def __init__(self, comfyui_path, wf_path, ai_settings=None):
+    def __init__(self, comfyui_path, wf_path, ai_settings=None,
+                 models_dir="", mount_root=""):
         super().__init__()
         self.a, self.b = comfyui_path, wf_path
         self.ai_settings = ai_settings
+        self.models_dir = models_dir
+        self.mount_root = mount_root
 
     def run(self):
         try:
             res = workflow_scan.analyze_workflow(
-                self.a, self.b, log=lambda m: self.sig_log.emit(str(m)))
+                self.a, self.b, log=lambda m: self.sig_log.emit(str(m)),
+                models_dir=self.models_dir, mount_root=self.mount_root)
             # 计划也在本线程生成：插件映射/模型树/可选 AI 都是网络或重 IO，
             # 放 UI 线程会复现切页卡顿（2026-10-31 卡顿修复的教训）
             plan = installer.plan_from_scan(
                 res, log=lambda m: self.sig_log.emit(str(m)),
-                resolve_online=True, ai_settings=self.ai_settings)
+                resolve_online=True, ai_settings=self.ai_settings,
+                models_dir=self.models_dir, mount_root=self.mount_root)
             self.sig_done.emit({"scan": res, "plan": plan})
         except Exception as e:
             self.sig_log.emit(f"扫描失败: {e}")
@@ -395,8 +400,17 @@ class WorkflowPage(QWidget):
             return
         self._log(f"── 扫描 {os.path.basename(self.ed_wf.text())} ──")
         ai = self.cfg.get("settings") or {}
+        # 模型目录/挂载根必须传下去，否则「本机已有」永远判不出来
+        # （2026-12-04 客户反馈：模型库里有，还提示要下载）
+        from app import model_paths
+        try:
+            mr = model_paths.mount_root_of(inst)
+        except Exception:
+            mr = ""
         w = ScanWorker(inst["comfyui_path"], self.ed_wf.text().strip(),
-                       ai_settings=ai)
+                       ai_settings=ai,
+                       models_dir=inst.get("models_dir") or "",
+                       mount_root=mr)
         w.sig_log.connect(self._log)
         w.sig_done.connect(self._on_scan)
         swap_worker(self, "_worker", w)
@@ -407,7 +421,16 @@ class WorkflowPage(QWidget):
             return
         res = payload.get("scan") or {}
         self.scan_result = res
-        self.plan = payload.get("plan") or installer.plan_from_scan(res)
+        self.plan = payload.get("plan")
+        if not self.plan:
+            _i = self._current_inst() or {}
+            try:
+                from app import model_paths as _mp
+                _mr = _mp.mount_root_of(_i)
+            except Exception:
+                _mr = ""
+            self.plan = installer.plan_from_scan(
+                res, models_dir=_i.get("models_dir") or "", mount_root=_mr)
         rows, dl_rows = [], {}
         for s in self.plan["steps"]:
             tag = "🤖 AI待验证" if s.get("ai") else "✅ 可自动安装"
@@ -420,11 +443,17 @@ class WorkflowPage(QWidget):
         for n in self.plan["unresolvable"]:
             rows.append(("❓ 未识别", n, "请到 Manager 或 CivitAI 搜索节点名", "手动"))
         for m in self.plan["models"]:
+            if m.get("present"):
+                # 本机已有：不打下载按钮，第 4 列直接标「已就位」
+                rows.append(("✅ 已就位", m["file"], m["status"], "已就位"))
+                continue
             rows.append(("📦 模型", m["file"], m["status"],
                          "下载" if m.get("downloadable") else "手动"))
             if m.get("downloadable") and m.get("source"):
                 dl_rows[len(rows) - 1] = m["source"]
         self.tb.setRowCount(len(rows))
+        at_map = {m["file"]: m.get("at")
+                  for m in self.plan["models"] if m.get("at")}
         for i, (a, b, c, d) in enumerate(rows):
             it = QTableWidgetItem(a)
             if a.startswith("✅"):
@@ -437,7 +466,11 @@ class WorkflowPage(QWidget):
                 it.setForeground(QColor(theme.fg("#b78cff")))
             self.tb.setItem(i, 0, it)
             self.tb.setItem(i, 1, QTableWidgetItem(b))
-            self.tb.setItem(i, 2, QTableWidgetItem(c))
+            ci = QTableWidgetItem(c)
+            # 文件在哪：完整路径放 tooltip（列宽有限，正文只写「本地已有」）
+            if b in at_map:
+                ci.setToolTip(at_map[b])
+            self.tb.setItem(i, 2, ci)
             if i in dl_rows:
                 btn = QPushButton("⬇️ 下载")
                 btn.setFixedHeight(26)
@@ -445,11 +478,15 @@ class WorkflowPage(QWidget):
                     lambda _checked=False, src=dl_rows[i]: self._dl_model(src))
                 self.tb.setCellWidget(i, 3, btn)
             else:
-                self.tb.setItem(i, 3, QTableWidgetItem(d))
+                di = QTableWidgetItem(d)
+                if d == "已就位":
+                    di.setForeground(QColor(theme.fg("#4cd47c")))
+                self.tb.setItem(i, 3, di)
         n_ok = len(self.plan["steps"])
         n_up = len(self.plan.get("upgrades", []))
         n_un = len(self.plan["unresolvable"])
-        n_m = len(self.plan["models"])
+        n_have = sum(1 for m in self.plan["models"] if m.get("present"))
+        n_m = len(self.plan["models"]) - n_have
         n_dl = len(dl_rows)
         self._counts = (n_ok, n_dl)
         self._has_upgrades = bool(self.plan.get("upgrades"))
@@ -458,7 +495,13 @@ class WorkflowPage(QWidget):
             parts.append(f"{n_up} 个需升级内核")
         if n_un:
             parts.append(f"{n_un} 个节点需手动找插件")
-        parts.append(f"{n_m} 个模型待下载" + (f"（{n_dl} 个有直链）" if n_dl else ""))
+        if n_m:
+            parts.append(f"{n_m} 个模型待下载"
+                         + (f"（{n_dl} 个有直链）" if n_dl else ""))
+        elif not n_have:
+            parts.append("0 个模型待下载")
+        if n_have:
+            parts.append(f"{n_have} 个模型本机已有")
         self.lb_plan.setText(" | ".join(parts))
         self._sync_exec_btn()
         self._log(f"✅ 扫描完成: 节点 {len(res.get('class_types') or [])}，"
@@ -469,6 +512,8 @@ class WorkflowPage(QWidget):
         if n_dl:
             self._log(f"⬇️ {n_dl} 个模型已定位直链（hf-mirror / ModelScope），"
                       "可逐个点「下载」或随计划批量下载")
+        elif not n_m:
+            self._log("✅ 模型全部本机已有（含外挂/挂载库），无需下载")
 
     def _sync_exec_btn(self):
         n_ok, n_dl = getattr(self, "_counts", (0, 0))

@@ -153,29 +153,38 @@ def models_of(wf: dict) -> dict:
     return {k: sorted(v) for k, v in sorted(out.items())}
 
 
-_INSTALLED_CACHE = {}      # (comfyui, models_dir) -> (ts, {小写文件名: {目录}})
+_INSTALLED_CACHE = {}      # (comfyui, models_dir, mount_root) -> (ts, {小写文件名: {目录}})
 _INSTALLED_TTL_S = 60.0
 
 
-def installed_models(comfyui_path: str, models_dir: str = "") -> dict:
+def installed_models(comfyui_path: str, models_dir: str = "",
+                     mount_root: str = "") -> dict:
     """实例当前能找到的全部模型文件：{小写文件名: {所在目录}}
 
     带上 extra_model_paths 挂载的外部库（用户的模型常在 D 盘，不扫就会
     把装好的模型全报成缺）。60 秒缓存——几千个文件 os.walk 一次约 0.1~0.3s。
+
+    2026-12-04：目录来源改成 model_paths.model_dirs()（模型根 + 类别级 yaml 挂载
+    + 实例级挂载根），不再对整个 extra base_path 做 os.walk —— aki 整合包的
+    base_path 常是安装根，整棵扫进去又慢又容易撞上别的软件目录。
     """
     import time as _t
-    key = (comfyui_path or "", models_dir or "")
+    key = (comfyui_path or "", models_dir or "", mount_root or "")
     got = _INSTALLED_CACHE.get(key)
     if got and _t.time() - got[0] < _INSTALLED_TTL_S:
         return got[1]
     names = {}
     try:
         from app import model_paths as mp
-        roots = [mp.model_root(comfyui_path, models_dir or "")]
-        try:
-            roots += mp.extra_roots(comfyui_path)
-        except Exception:
-            pass
+        all_dirs = mp.model_dirs(comfyui_path, models_dir or "",
+                                 mount_root=mount_root or "")
+        roots = []
+        for _cat, dirs in all_dirs.items():
+            for d in dirs:
+                if d not in roots:
+                    roots.append(d)
+        if not roots:                       # 一个类别目录都没有（还没建库）
+            roots = [mp.model_root(comfyui_path, models_dir or "")]
     except Exception:
         roots = [os.path.join(comfyui_path or "", "models")]
     for root in roots:
@@ -188,6 +197,66 @@ def installed_models(comfyui_path: str, models_dir: str = "") -> dict:
                     names.setdefault(low, set()).add(dirpath)
     _INSTALLED_CACHE[key] = (_t.time(), names)
     return names
+
+
+_KEY_JUNK = re.compile(r"[^0-9a-z]+")
+
+
+def model_key(filename: str) -> str:
+    """文件名归一化：小写、去扩展名、去掉所有分隔符。
+
+    工作流里写 `qwen_image_2.1_int8_convrot.safetensors`，用户从别处下的可能叫
+    `qwen-image-2.1-int8-convrot.safetensors` 或 `qwen_image_2.1_int8_convrot_1.safetensors`
+    ——前两种是同一个文件（只是分隔符不同），按字面比会误报「缺模型」。
+    """
+    base = os.path.basename(str(filename or "").replace("\\", "/")).lower()
+    for ext in _MODEL_EXT:
+        if base.endswith(ext):
+            base = base[:-len(ext)]
+            break
+    return _KEY_JUNK.sub("", base)
+
+
+def local_hits(files, comfyui_path: str, models_dir: str = "",
+               mount_root: str = "") -> dict:
+    """这批文件在本机哪些已经有了 → {原文件名: {"at": 绝对路径, "loose": bool}}
+
+    两轮匹配：
+      1) 精确（小写文件名）—— 一定是对的；
+      2) 宽松（去分隔符归一化）—— 同一模型换了命名风格，标 loose=True 让 UI 说明。
+    调用方拿它决定「别再让用户白下一遍」。
+    """
+    inst = installed_models(comfyui_path, models_dir or "", mount_root or "")
+    if not inst:
+        return {}
+
+    def _size_ok(p: str) -> bool:
+        try:
+            return os.path.getsize(p) >= 1024     # 0 字节/空壳不算「已有」
+        except OSError:
+            return False
+
+    loose = {}
+    for low, dirs in inst.items():
+        d = sorted(dirs)[0] if dirs else ""
+        p = os.path.join(d, low) if d else ""
+        if p and not _size_ok(p):
+            continue
+        loose.setdefault(model_key(low), (low, p))
+    out = {}
+    for f in files or []:
+        low = os.path.basename(str(f).replace("\\", "/")).lower()
+        dirs = inst.get(low)
+        if dirs:
+            d = sorted(dirs)[0]
+            p = os.path.join(d, low)
+            if _size_ok(p):
+                out[f] = {"at": p, "loose": False}
+                continue
+        hit = loose.get(model_key(f))
+        if hit and hit[1]:
+            out[f] = {"at": hit[1], "loose": True, "actual": hit[0]}
+    return out
 
 
 def missing_models(tpl: dict, installed: dict) -> list:

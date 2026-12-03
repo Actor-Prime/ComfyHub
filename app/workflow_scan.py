@@ -205,15 +205,22 @@ def _parse_mappings_keys(pyfile: str) -> set:
     return keys
 
 
-def analyze_workflow(comfyui_path: str, workflow_path: str, log=print) -> dict:
+def analyze_workflow(comfyui_path: str, workflow_path: str, log=print,
+                     models_dir: str = "", mount_root: str = "") -> dict:
     """完整分析：工作流 → 节点 → 插件需求
     返回 {
         class_types: [...],            # 全部节点类型
         core: [...],                   # 内核自带
         required: {插件名: [节点...]},  # 已安装插件要用的
         missing: {插件名: [节点...]},   # 未安装（无法定位来源，给出节点名与搜索建议）
-        models: {类别: [文件名...]},
+        models: {类别: [文件名...]},    # 工作流引用的全部模型
+        models_have: {文件名: {at, loose}},   # 其中本机已经有的（2026-12-04）
     }
+
+    2026-12-04 客户反馈「模型仓库里明明有这个模型，还提示要下载」：
+    这里之前只抽模型名、完全不看本地，于是把所有引用都当缺的往下传。
+    现在带上 models_dir / mount_root（实例的模型目录与挂载根），
+    用 workflow_lib.local_hits 标出已有的，计划层就不会再让用户白下一遍。
     """
     wf = load_workflow(workflow_path)
     ctypes = extract_class_types(wf)
@@ -233,12 +240,24 @@ def analyze_workflow(comfyui_path: str, workflow_path: str, log=print) -> dict:
             unknown.append(t)
     # unknown = 需要用户搜索安装的（可能是未装的插件，也可能要升级内核）
     missing = {"__unknown__": unknown} if unknown else {}
+
+    flat = [f for files in models.values() for f in files]
+    have = {}
+    if flat:
+        try:
+            from app import workflow_lib
+            have = workflow_lib.local_hits(flat, comfyui_path, models_dir,
+                                           mount_root)
+            log(f"[扫描] 模型本机比对：已有 {len(have)}/{len(flat)}")
+        except Exception as e:
+            log(f"[扫描] 本地模型比对失败（按全部待下载处理）: {e}")
     return {
         "class_types": ctypes,
         "core": core,
         "required": required,
         "missing": missing,
         "models": models,
+        "models_have": have,
         "kernel_ver": core_nodes.kernel_version(comfyui_path),
         "comfyui_path": comfyui_path,
     }

@@ -467,14 +467,27 @@ def _t_workflow_check(args, ctx: ToolCtx):
     path = os.path.join(ctx.workflows_dir, name) if ctx.workflows_dir else ""
     if not name or not os.path.isfile(path):
         return ctx.fail(f"工作流不存在：{name}（用 list_workflows 查列表）")
-    r = workflow_scan.analyze_workflow(ctx.comfyui_path, path, log=ctx.log)
+    try:
+        from app import model_paths as _mp
+        _mr = _mp.mount_root_of(ctx.inst)
+    except Exception:
+        _mr = ""
+    r = workflow_scan.analyze_workflow(
+        ctx.comfyui_path, path, log=ctx.log,
+        models_dir=ctx.inst.get("models_dir") or "", mount_root=_mr)
+    have = r.get("models_have") or {}
+    # 只把「真缺的」交给模型决策——本地已有还让它去下载是浪费（2026-12-04）
+    need = {k: [f for f in v if f not in have]
+            for k, v in (r.get("models") or {}).items()}
+    need = {k: v for k, v in need.items() if v}
     return ctx.ok(
         name=name,
         kernel_version=r.get("kernel_ver"),
         node_types=r.get("class_types"),
         required_plugins=r.get("required"),
         missing_or_unknown=r.get("missing"),
-        models_needed=r.get("models"),
+        models_needed=need,
+        models_present=sorted(have),
     )
 
 

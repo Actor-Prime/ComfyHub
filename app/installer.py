@@ -78,7 +78,8 @@ KNOWN_PLUGIN_REPOS = {
 
 # ---------------- 步骤生成 ----------------
 def plan_from_scan(scan_result: dict, log=print, resolve_online: bool = True,
-                   ai_settings: dict = None) -> dict:
+                   ai_settings: dict = None, models_dir: str = "",
+                   mount_root: str = "") -> dict:
     """从 workflow_scan.analyze_workflow 的结果生成安装计划。
     返回 {steps: [...], upgrades: [...], unresolvable: [...], models: [...]}
 
@@ -88,8 +89,9 @@ def plan_from_scan(scan_result: dict, log=print, resolve_online: bool = True,
       3) plugin_store 映射        ComfyUI-Manager extension-node-map（6000+ 插件）
       4) AI 接入（可选，需配置）   结果标「待验证」
       5) 全落空 → unresolvable   （UI 给搜索链接）
-    模型解析链：model_resolve 已知表/repack 仓库树 → 可下载直链
-    （hf-mirror + ModelScope 双源），再落空走 AI，最后才「需手动下载」。
+    模型解析链：**本地已有就不再解析直链**（2026-12-04，客户反馈「明明有还提示下载」）
+    → model_resolve 已知表/repack 仓库树 → 可下载直链（hf-mirror + ModelScope 双源）
+    → AI → 最后才「需手动下载」。
     """
     from app import core_nodes, model_resolve
     steps, unresolvable, upgrades = [], [], []
@@ -148,8 +150,35 @@ def plan_from_scan(scan_result: dict, log=print, resolve_online: bool = True,
         unresolvable.append(node)
 
     models = []
+    # 本地已有的一律先标出来，不为它解析直链（省一次网络请求，也避免 UI 显示下载按钮）
+    have = scan_result.get("models_have")
+    if have is None:
+        flat = [f for files in (scan_result.get("models") or {}).values()
+                for f in files]
+        have = {}
+        if flat:
+            try:
+                from app import workflow_lib
+                have = workflow_lib.local_hits(
+                    flat, scan_result.get("comfyui_path") or "",
+                    models_dir, mount_root)
+            except Exception as e:
+                log(f"[计划] 本地模型比对失败（按待下载处理）: {e}")
     for kind, files in scan_result.get("models", {}).items():
         for f in files:
+            local = (have or {}).get(f)
+            if local:
+                if local.get("loose"):
+                    st = "✅ 本地已有（文件名略不同：%s）" % (
+                        local.get("actual") or "")
+                else:
+                    st = "✅ 本地已有，无需下载"
+                models.append({
+                    "category": kind, "file": f, "status": st,
+                    "present": True, "at": local.get("at") or "",
+                    "downloadable": False, "source": None,
+                })
+                continue
             hit = model_resolve.resolve_file(f, online=resolve_online, log=log)
             if not hit and ai_settings and _ai_take():
                 from app import ai_assist

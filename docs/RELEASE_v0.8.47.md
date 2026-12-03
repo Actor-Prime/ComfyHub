@@ -692,3 +692,93 @@ _pack/workflow/<名字>.json  # 绑定工作流的副本（源机器绝对路径
 > 结论一句话：这批红里**没有一个是产品功能坏了**，全是「断言过期 / 桩没跟上 / 无头环境
 > 弹模态框」。但它们合起来吃掉过一次完整的全量回归 —— 28 条红里有 12 条是超时，
 > 单这一项就让回归从 20 分钟拖到 50 分钟。
+
+---
+
+# 十四、模型明明在本机，却提示「待下载」
+
+客户发来截图：Qwen-Image-2.1 三件套（INT8 主干 / 文本编码器 / VAE）明明都在，
+工作流智能安装还是列出三行「✅ 可下载」＋三个「⬇️ 下载」按钮，
+底部写着「3 个模型待下载（3 个有直链）」。
+
+## 根因：扫描只读工作流，从不看本机
+
+`workflow_scan.analyze_workflow` 干的事是「把工作流 JSON 里引用的模型名抽出来」，
+**从头到尾没有一句代码去问「这个文件在不在本机」**。于是 `installer.plan_from_scan`
+拿到的永远是一张纯清单，逐项去解析下载直链，全部标成可下载。
+
+真机核实（客户实例 `F:\ComfyUI-aki-v3\ComfyUI`，`extra_model_paths.yaml` 把
+`D:\ComfyUI-Models` 挂进来）：
+
+```
+D:\ComfyUI-Models\diffusion_models\qwen_image_2.1_int8_convrot.safetensors   9.9 GB
+D:\ComfyUI-Models\text_encoders\qwen3vl_8b_int8_convrot.safetensors           9.3 GB
+D:\ComfyUI-Models\vae\qwen_image_2.1_vae_bf16.safetensors                   250 MB
+```
+
+三个都在，扫描却一个都没认出来 —— 用户差点白下 19GB。
+
+## 改后：先比对本地，再决定要不要解析直链
+
+`analyze_workflow` 新增 `models_dir` / `mount_root` 两个参数，扫完模型清单后调
+`workflow_lib.local_hits()` 做两轮匹配：
+
+1. **精确**：小写文件名相同 → 一定是对的；
+2. **宽松**：去掉扩展名与所有分隔符后归一化（`qwen_image_2.1_int8_convrot` ==
+   `qwen-image-2.1-int8-convrot`）→ 同一模型换了命名风格，标 `loose` 并带上实际文件名。
+
+比对范围不是只有 `<实例>\models`，而是 `model_paths.model_dirs()` 的合并结果：
+
+- 实例模型根（含「实例设置 → 模型目录」里指定的那个，之前扫描压根没传）；
+- `extra_model_paths.yaml`（实例目录 / `user/default/` / ComfyHub 共享外挂库）里
+  按类别声明的每个目录；
+- 实例级「挂载模型目录」开关选的根。
+
+顺手修掉了 `installed_models()` 的老毛病：它原来对整个 `extra` 的 `base_path` 做
+`os.walk`（aki 整合包的 base_path 常是安装根，会把半个盘扫一遍），现在改成只走
+类别级目录，又快又不会撞进别的软件目录。
+
+**0 字节空壳不算已有** —— 下载中断留下的空文件如果被当成「已装」，用户会得到
+「不用下载」但跑起来报模型不存在，比原来更糟。阈值 1KB。
+
+## 界面上分成「已就位」和「待下载」
+
+| 列 | 已就位的行 | 待下载的行 |
+|---|---|---|
+| 状态 | `✅ 已就位`（绿） | `📦 模型` |
+| 条目 | 文件名 | 文件名（tooltip 显示完整路径） |
+| 来源 | `✅ 本地已有，无需下载` | `✅ 可下载（Comfy-Org/…）` |
+| 操作 | `已就位`（绿字，无按钮） | `⬇️ 下载` 按钮 |
+
+底部计数拆成两段：「N 个模型待下载（M 个有直链）」＋「K 个模型本机已有」。
+全部都有时只写「K 个模型本机已有」，「执行安装计划」按钮跟着灰掉 —— 没活可干，
+不让用户点一个什么都不做的按钮。
+
+`build_solve_queue` 天然不会把已有模型塞进下载队列（`downloadable=False`），
+所以「AI 补全并执行」也不会重复下。AI 工具 `workflow_check` 同样只把真缺的
+`models_needed` 交给模型，并新增 `models_present` 字段。
+
+## 真机验证
+
+同一台机器、同一个工作流文件：
+
+```
+[扫描] 模型本机比对：已有 3/3
+底部：计划: 0 步可自动执行 | 3 个模型本机已有
+✅ 已就位  qwen_image_2.1_int8_convrot.safetensors  ✅ 本地已有，无需下载  已就位
+✅ 已就位  qwen3vl_8b_int8_convrot.safetensors       ✅ 本地已有，无需下载  已就位
+✅ 已就位  qwen_image_2.1_vae_bf16.safetensors       ✅ 本地已有，无需下载  已就位
+执行按钮可用：False
+```
+
+比对耗时 0.4 秒（含 60 秒缓存）。
+
+## 测试
+
+`tests/test_workflow_models_present.py`（26 条）：精确命中、宽松命中（分隔符差异）、
+子目录写法 `diffusion_models/xxx`、`models_dir` 指向别处才生效、`extra_model_paths.yaml`
+外挂库、实例级挂载根、0 字节不算已有、`model_key` 不把两个不同模型并成一个、
+队列里只留真缺的那一个、底部计数拆分。
+
+回归：`test_scan_upgrade` 37/37、`test_workflow_lib` 38/38、`test_model_paths` 34/34、
+`test_model_tree`、`test_model_prune` 全绿。
