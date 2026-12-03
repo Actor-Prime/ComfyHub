@@ -1,7 +1,8 @@
 # ComfyHub v0.8.47
 
-这一版是四条客户反馈：**修复窗口的下载进度不再刷屏**、**AMD 显卡不再被写成 CUDA**、
-**点「后台运行」后还能把进度窗口找回来**、**修复时的 torch 下载真的能续传、也能暂停**。
+这一版是五条客户反馈：**修复窗口的下载进度不再刷屏**、**AMD 显卡不再被写成 CUDA**、
+**点「后台运行」后还能把进度窗口找回来**、**修复时的 torch 下载真的能续传、也能暂停**、
+**「安装组件」阶段 pip 自己下载时也有进度条**。
 
 ---
 
@@ -209,3 +210,53 @@ Range 请求正常返回 206，加入分段白名单。638MB 的包不再单连�
 
 回归：`test_fix_reopen` 27、`test_env_backend` 78、`test_dl_progress_bar` 104、
 `test_lang_switch` 10/10、`test_fix_start` 7/7、`ui_click_matrix` 70/70。
+
+---
+
+# 五、「安装组件」阶段 pip 自己下载时，界面上看不到进度
+
+客户截图（2026-12-03）：阶段 **4/5 安装组件 78%**，日志最后一行是
+`Downloading torch-2.15.0-cp313-cp313-win_amd64.whl (126.7 MB)`，
+之后画面一动不动 —— 126MB 从公网拉，客户完全不知道下了多少，问
+「这个没有进度条不知道下载了多少，你看看之前那个修复有没有解决这个问题」。
+
+**没有解决，而且是两条不同的链路：**
+
+| 下载来源 | 日志样子 | 之前的状态 |
+|---|---|---|
+| 我们自己的 download_multi（预下载 wheel） | `↓ 文件: 已下/总量 MB (p%)` | 0.8.47 第一条已改成单行进度条 ✅ |
+| **pip 自己下载**（依赖、预下载没覆盖到的包） | `Progress <字节> of <字节>` | 这些行被**直接丢弃** ❌ |
+
+`bootstrap.pip_install()` 早就支持了：`--progress-bar raw` 让 pip 输出逐行
+`Progress <got> of <total>`，再由 `_ProgFeed` 节流渲染成
+`↓ 53% 68.2/126.7 MB 3.4 MB/s`，交给 `prog` 回调。
+但 `FixWorker` 调 `install_torch_for_gpu()` 时**压根没传 prog** —— 整条通路
+等于没接，进度行全被扔掉。
+
+## 改法
+
+- `FixWorker` 把 `prog=self._on_pip_prog` 传下去；
+- `_on_pip_prog` 把 pip 自己的百分比映射到总进度 78%→92%（阶段 4→5 这一段），
+  顶部实时显示 `↓ 53%  68.2/126.7 MB  3.4 MB/s`，总进度条跟着动；
+- pip 换下一个包（pip 自己从 0% 重新数）时总进度**不回退**，只换文案；
+- `Downloading xxx.whl (126.7 MB)` 这行给一条无百分比的占位
+  （`安装中 · torch-2.15.0 126.7 MB`），免得 pip 出第一条 Progress 之前还是空窗；
+- 顶部是 UI 字体，`░` 在部分字体里缺字会渲染成空方框，所以 bar 段在顶部被剥掉，
+  只留数字，进度由下面的总进度条表达（日志区是等宽字体，照旧带 bar）；
+- **顺带修一条静默路径**：清单解析失败时的「回退直连 pip」原来是
+  `subprocess.run(capture_output=True)` —— 整个 pip（含几百 MB 下载）期间
+  日志区一个字都不出，结束后才一次性吐 10 行。现在也走 `pip_install`
+  （流式 + 进度条）。
+
+## 测试
+
+`tests/test_pip_torch_progress.py`（26 条）：prog 是否真的传给
+`install_torch_for_gpu`、prog 事件是否到 UI、78/85/92 三个点的映射、
+换包不回退、空输入不炸、`Downloading` 行识别与文案（去掉 `-cp313…` 噪音）、
+顶部不出现 `█░` 方块、`Progress 123 of 456` 不被误当成我们的 `↓` 行、
+回退路径必须走 `pip_install` 且透传 prog。
+
+变异验证：不传 prog → 3 红；回退路径改回 `subprocess.run` → 4 红；
+`_on_pip_prog` 不映射百分比 → 3 红。
+
+（`test_pip_progress.py` 38 条同步把断言从 `⏳` 改成 `↓`。）

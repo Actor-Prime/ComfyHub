@@ -57,7 +57,7 @@ def test_feed():
 
     # 首行必出
     out = f.feed(0, 126733544)
-    check("首行必出", out is not None and out.startswith("⏳ 0%"), str(out))
+    check("首行必出", out is not None and out.startswith("↓ 0%"), str(out))
 
     # 0.3s 内的行被节流
     clk.t += 0.1
@@ -117,17 +117,17 @@ def test_log_page_inplace():
     check("普通行后 blocks=1", ed.blockCount() == 1, str(ed.blockCount()))
 
     # 进度行首条 → 追加
-    p._on_prog("⏳ 0% ░░░░░░░░░░ 0.0/120.9 MB")
+    p._on_prog("↓ 0% ░░░░░░░░░░ 0.0/120.9 MB")
     check("进度首条 blocks=2", ed.blockCount() == 2, str(ed.blockCount()))
 
     # 进度行第二条 → 原地替换，blockCount 不变
-    p._on_prog("⏳ 45% ████░░░░░░ 54.4/120.9 MB 2.3 MB/s")
+    p._on_prog("↓ 45% ████░░░░░░ 54.4/120.9 MB 2.3 MB/s")
     check("进度替换 blocks 不变", ed.blockCount() == 2, str(ed.blockCount()))
     check("进度已刷新", "45%" in ed.toPlainText(), ed.toPlainText())
     check("旧行未残留", "0% ░░" not in ed.toPlainText(), ed.toPlainText())
 
     # 进度第三条 → 仍替换同一行
-    p._on_prog("⏳ 99% █████████░ 119.7/120.9 MB 2.1 MB/s")
+    p._on_prog("↓ 99% █████████░ 119.7/120.9 MB 2.1 MB/s")
     check("三连进度 blocks=2", ed.blockCount() == 2, str(ed.blockCount()))
     check("99% 生效", "99%" in ed.toPlainText())
 
@@ -139,7 +139,7 @@ def test_log_page_inplace():
     check("普通行在末尾", txt.splitlines()[-1] == "✅ 依赖安装完成", txt)
 
     # 普通行之后的进度行 → 必须追加（_prog_on 已复位）
-    p._on_prog("⏳ 0% ░░░░░░░░░░ 0.0/1.0 KB")
+    p._on_prog("↓ 0% ░░░░░░░░░░ 0.0/1.0 KB")
     check("普通行后进度追加 blocks=4", ed.blockCount() == 4, str(ed.blockCount()))
 
     # 着色分支

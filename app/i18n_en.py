@@ -1027,6 +1027,7 @@ EN_DICT = {
     "清理旧包": "Removing old packages",
     "下载组件": "Downloading",
     "安装组件": "Installing",
+    "安装中": "Installing",
     "装后验证": "Verifying",
     "该实例的 Python 装的是 CPU 版 torch，无法使用显卡加速，ComfyUI 启动会直接崩溃（Torch not compiled with CUDA enabled）。\n点「去修复」到环境检测页一键重装 CUDA 版 torch（约 6GB 磁盘空间），或临时以 CPU 模式启动。":
         "This instance's Python has a CPU-only torch build, so GPU acceleration\n"

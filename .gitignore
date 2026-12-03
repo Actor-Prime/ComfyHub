@@ -132,3 +132,6 @@ tools/.PKGINFO
 
 # torch 下载的断点续传 + 暂停/取消（2026-12-03 客户问「这个没有做断点续传吗」）
 !tests/test_torch_resume.py
+
+# pip 自己下载时的进度条（2026-12-03 客户反馈「安装组件没有进度条」）
+!tests/test_pip_torch_progress.py

@@ -429,6 +429,18 @@ class FixWorker(QThread):
             fname = m.split("预下载 wheel：", 1)[-1].split("（", 1)[0].strip()
             if fname and fname not in self._dl_files:
                 self._dl_files.append(fname)
+        # pip 自己开始下某个 wheel：`Downloading torch-2.15.0-...win_amd64.whl (126.7 MB)`
+        # 这不是我们的预下载（预下载有 ↓ 行），是 pip 直连公网在拉包。
+        # 先给一条无百分比的占位，紧接着的 Progress 行会换成真正带进度的那行。
+        dx = re.search(r"Downloading\s+(\S+\.whl)\s*\(([\d.]+\s*[KMG]B)\)", m)
+        if dx:
+            self._set_stage(4)
+            # 文件名只留「包名-版本」，`-cp313-cp313-win_amd64.whl` 是噪音，
+            # 全写出来会把这一行撑成两行（顶部是 wordWrap 的小字）
+            short = dx.group(1).split("-cp", 1)[0]
+            self._emit_pct(self._STAGE_BASE[4],
+                           f"{T('安装中')} · {short} {dx.group(2)}")
+            return
         # 下载百分比：↓ 文件: 已下/总量 MB (p%)
         md = self._DL_RE.search(m)
         if md:
@@ -475,6 +487,36 @@ class FixWorker(QThread):
             detail = f"下载 {cur}：{d:.0f}/{s:.0f} MB"
         self._emit_pct(pct, detail)
 
+    # ---------- pip 自己的下载进度 ----------
+    def _on_pip_prog(self, txt):
+        """pip 安装阶段的下载进度（客户 2026-12-03「装组件时没有进度条」）
+
+        预下载走的是我们自己的 download_multi，有 `↓ 文件: x/y MB (p%)`；
+        但 torch 的依赖、以及预下载没覆盖到的包，是 **pip 自己在下载**
+        （日志里那行 `Downloading torch-2.15.0-cp313-cp313-win_amd64.whl
+        (126.7 MB)`），pip 的进度只有 `--progress-bar raw` 的
+        `Progress <got> of <total>`，bootstrap.pip_install 已经把它交给
+        prog 回调渲染成 `↓ 53% █████░░░░░ 68.2/126.7 MB 3.4 MB/s`。
+        原来 FixWorker 调 install_torch_for_gpu 时**没传 prog**，这些行全被
+        丢弃 → 阶段 4/5 一直是 78%、顶部停在「下载 torchvision 1/2MB」，
+        客户看到的就是「不知道下载了多少」。
+
+        这里把它接到总进度条上：78%→92% 这一段按 pip 自己的百分比插值。
+        """
+        s = str(txt or "").strip()
+        if not s:
+            return
+        # 顶部这一行是 UI 字体（不是等宽字体）：_ProgFeed 拼的 ░（U+2591）
+        # 在部分字体里缺字，实测渲染成空方框 ▯▯▯▯▯ —— 把 bar 段剥掉，只留
+        # 数字，进度本身由下面的总进度条表达。
+        s = re.sub(r"\s*[█░]{4,}\s*", "  ", s).strip()
+        self._set_stage(4)
+        m = re.search(r"(\d+(?:\.\d+)?)\s*%", s)
+        frac = (float(m.group(1)) / 100.0) if m else 0.0
+        base = self._STAGE_BASE[4]
+        top = self._STAGE_BASE[5]
+        self._emit_pct(base + (top - base) * max(0.0, min(1.0, frac)), s)
+
     def run(self):
         try:
             self._set_stage(1)
@@ -494,7 +536,8 @@ class FixWorker(QThread):
                 self._wdir = os.path.join(tools_root(), "wheels")
                 info = install_torch_for_gpu(
                     self.inst.get("python_path", ""), PYPI_MIRRORS["官方"],
-                    wheels_dir=self._wdir, log=self._log, control=self.control)
+                    wheels_dir=self._wdir, log=self._log, control=self.control,
+                    prog=self._on_pip_prog)
                 # 主动暂停/取消：不是失败，别走 sig_done 的「修复失败」分支
                 if self.control is not None and self.control.stopped():
                     reason = self.control.reason or "pause"

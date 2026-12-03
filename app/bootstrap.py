@@ -1266,7 +1266,7 @@ class _ProgFeed:
             size = f"{got / 1024:.0f}/{total / 1024:.0f} KB"
         else:
             size = f"{got}/{total} B"
-        out = f"⏳ {pct:.0f}% {bar} {size}"
+        out = f"↓ {pct:.0f}% {bar} {size}"
         sp = self._speed
         if sp >= 1048576:
             out += f" {sp / 1048576:.1f} MB/s"
@@ -1731,17 +1731,14 @@ def install_torch(python_exe: str, variant: str, log=print,
                 log(f"发现本地 wheel 缓存（{f}），跳过大包下载")
                 break
 
-    cmd = [python_exe, "-s", "-m", "pip", "install", "--no-warn-script-location",
-           "-i", idx, *force_flags, *f_links] + pkgs
-    log("$ " + " ".join(cmd[:12]) + (" …" if len(cmd) > 12 else ""))
-    r = subprocess.run(cmd, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=10800,
-                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-    tail = [ln for ln in ((r.stdout or "") + (r.stderr or "")).splitlines()
-            if "[safe-delete]" not in ln]
-    for ln in tail[-10:]:
-        log("  " + ln[:160])
-    if r.returncode != 0:
+    # ★ 2026-12-03：原来这里是 subprocess.run(capture_output) —— 整个 pip
+    #   （含 126MB 的 torch 下载）期间日志区一个字都不出，结束后才一次性吐
+    #   10 行。客户截图「阶段 4/5 卡在 78%，不知道下了多少」正是这条路径。
+    #   改成和正常路径同一个 pip_install（流式 + --progress-bar raw + prog
+    #   回调），下载时顶部就有进度条。
+    if not pip_install(python_exe, pkgs, idx, log=log,
+                       extra=list(force_flags) + list(f_links),
+                       timeout=10800, prog=prog):
         return False
     return _torch_post_check(python_exe, variant, log)
 
