@@ -206,9 +206,14 @@ with io.open(os.path.join(ROOT, "requirements.txt"), encoding="utf-8") as f:
 check("requirements 有 paramiko", "paramiko" in _req, _req)
 _req_active = "\n".join(ln for ln in _req.splitlines()
                         if ln.strip() and not ln.strip().startswith("#")).lower()
+# cryptography 是例外：0.8.48 起 `.cbench` 的 AES-256-GCM 容器与 Ed25519 签名
+# 都直接 import 它，它不再是「paramiko 的传递依赖」——只留 bcrypt/pynacl
+# 这两条真·传递依赖的禁令（它们没有直接被调用，写进来只会白担版本）。
 check("requirements 只写直接依赖（不写传递依赖）",
-      all(x not in _req_active for x in ("cryptography", "bcrypt", "pynacl")),
+      all(x not in _req_active for x in ("bcrypt", "pynacl")),
       _req_active)
+check("requirements 显式声明 cryptography（AES-GCM + Ed25519 直接依赖）",
+      "cryptography" in _req_active, _req_active)
 _spec_path = os.path.join(ROOT, "packaging", "ComfyHub.spec")
 if os.path.isfile(_spec_path):
     with io.open(_spec_path, encoding="utf-8") as f:

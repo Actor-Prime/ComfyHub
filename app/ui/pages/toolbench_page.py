@@ -17,6 +17,14 @@
 状态词/按钮文案在**显示时**过 T()（§9.1：状态词渲染时翻译，不入静态扫描），
 颜色过 theme.fg()（浅色主题自动换色），refresh_theme() 重放。
 控制台行前缀 `[工具台 …]` 由 console_page._SELF_PREFIX 归「自身操作」色。
+
+0.8.48 导出/导入的变化（.workbench 版权保护；0.8.47 里叫 .cbench，导入端仍认）：
+  · 导出 → 先弹 ExportPackDialog 问「作者名 / 锁死 or 允许衍生 / 版本号」，
+    再选落盘位置；作者名留空则本次不签名（toolbench_pack 会退回老式包）。
+  · 导入 → 预览框多两行：**署名**（明文声明）与 **验签结论**（结论）。
+    两者必须分行，混在一起用户就会以为「名字写着谁就是谁」。
+    验签失败要连点两次确认才放行（决策 12：有签名对不上不存在良性解释）。
+  · 删除 → 先 mark_writable 再进回收站（锁死的包带只读文件，否则删不掉）。
 """
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
@@ -162,7 +170,7 @@ class ToolbenchPage(QWidget):
         b_log = QPushButton(T("查看日志"))
         b_log.clicked.connect(lambda _c=False, x=bid: self._view_log(x))
         b_exp = QPushButton(T("导出"))
-        b_exp.setToolTip(T("打包成 .cbench 工作台包，可在别的电脑导入"
+        b_exp.setToolTip(T("打包成 .workbench 工作台包，可在别的电脑导入"
                            "（含网页界面与绑定工作流）"))
         b_exp.clicked.connect(lambda _c=False, x=bid, b=bench: self._export(x, b))
         b_del = QPushButton(T("删除"))
@@ -449,7 +457,7 @@ class ToolbenchPage(QWidget):
         menu = QMenu(self)
         act_folder = menu.addAction(T("从文件夹导入…"))
         act_zip = menu.addAction(T("从 zip 文件导入…"))
-        act_pack = menu.addAction(T("从工作台包导入（.cbench）…"))
+        act_pack = menu.addAction(T("从工作台包导入（.workbench）…"))
         act_folder.triggered.connect(lambda _c=False: self._import_folder())
         act_zip.triggered.connect(lambda _c=False: self._import_zip())
         act_pack.triggered.connect(lambda _c=False: self._import_pack())
@@ -485,15 +493,18 @@ class ToolbenchPage(QWidget):
     # ---------------------------------------------------------------- 工作台包
     def _import_pack(self):
         from app import toolbench_pack as pack
+        # 筛选器同时列新老后缀：0.8.47 发出去的 .cbench 包必须还能选中导入
+        # （用户手里那批文件不会自己改名）。判包看魔数，不看后缀。
         src, _f = QFileDialog.getOpenFileName(
             self, T("导入工作台包"), "",
-            "ComfyHub %s (*%s)" % (T("工作台包"), pack.EXT))
+            "ComfyHub %s (*%s *%s)" % (T("工作台包"), pack.EXT, pack.LEGACY_EXT))
         if not src:
             return
         self._do_import_pack(src)
 
     def _do_import_pack(self, src: str):
         """解密 → 校验 → 问绑定哪个实例 → 落盘入册（失败零残留）"""
+        from app import cbench_identity as identity
         from app import toolbench_pack as pack
         try:
             pending = pack.PendingPack(src)
@@ -503,9 +514,27 @@ class ToolbenchPage(QWidget):
         except Exception as e:          # noqa: BLE001 - 任何异常都要给人话
             QMessageBox.warning(self, T("导入失败"), str(e)[:400])
             return
+        # 内容与签名清单不符 → 当场拒绝，别让用户连点两次确认再看见 commit 失败。
+        # 签名覆盖的是文件清单，清单说文件长这样、包里却不是，没有第二种解释。
+        if not pending.content_ok:
+            msg = str((pending.manifest.get("verify") or {}).get("msg")
+                      or T("包内容与签名清单不符"))
+            pending.discard()
+            QMessageBox.warning(self, T("导入失败"), msg[:400])
+            return
         try:
             prev = pending.preview()
-            picked = self._ask_pack_bind(prev)
+            # 密钥变更检测（设计决策 13）：**只有验签通过才记 TOFU**。
+            # 验不过的包顺手记住它的公钥，等于把伪造者的钥匙登记成「这个作者的」，
+            # 下次真作者发东西反而会被报「换钥」——把警告系统自己搞坏。
+            key_state = "known"
+            if pending.verify_state == "ok":
+                try:
+                    key_state = identity.remember_author(prev.get("author") or "",
+                                                         prev.get("pubkey") or "")
+                except Exception:       # noqa: BLE001 - 记录失败不影响导入
+                    key_state = "known"
+            picked = self._ask_pack_bind(prev, key_state)
             if picked is None:          # 用户取消
                 pending.discard()
                 return
@@ -520,12 +549,39 @@ class ToolbenchPage(QWidget):
                    T("导入成功") + " · " + str(bench.get("name") or ""), "ok")
         self.on_show()
 
-    def _ask_pack_bind(self, prev: dict):
-        """导入确认：显示包信息 + 选一个本机实例绑定。
+    # ---- 验签状态的显示文案（0.8.48；设计决策 4/6/12）----
+    def _verify_line(self, prev: dict) -> tuple:
+        """→ (文案, 颜色, 是否危险)
+
+        三种状态各有各的说法，**不能合并成一句「签名异常」**：
+        · ok   ：通过 → 绿，作者与版本一起显示
+        · none ：老包/签名被摘 → 黄，只说「未经验证」，不指控任何人
+        · bad  ：有签名但验不过 → 红，且不存在良性解释（决策 12）
+        署名与验收结论分开显示：作者名是**明文声明**，谁都能填。
+        """
+        state = str((prev or {}).get("verify") or "none")
+        author = str((prev or {}).get("author") or "")
+        try:
+            ver = int((prev or {}).get("version") or 0)
+        except (TypeError, ValueError):
+            ver = 0
+        if state == "ok":
+            return (T("🟢 已验证签名 · %s v%d") % (author or T("未署名"), ver),
+                    "#4cd47c", False)
+        if state == "bad":
+            return (T("🔴 内容与作者签名不符，可能已被修改"), "#e8635a", True)
+        return (T("🟡 来源未经验证（无签名的老包或签名已被移除）"),
+                "#e8a33d", False)
+
+    def _ask_pack_bind(self, prev: dict, key_state: str = "known"):
+        """导入确认：显示包信息 + 签名状态 + 选一个本机实例绑定。
 
         返回 ""（暂不绑定）/ 实例 id / None（取消）。
         包里记的 depends_inst 是**源机器**的实例 id，换台电脑必然对不上，
         所以这里必须重选；不选也能导入，只是启动时会提示实例缺失。
+
+        key_state（决策 13）：`cbench_identity.remember_author()` 的返回值，
+        "changed" → 追加一行「该作者更换了签名密钥」。
         """
         from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox
 
@@ -553,6 +609,51 @@ class ToolbenchPage(QWidget):
             lb2.setWordWrap(True)
             lb2.setStyleSheet("color:#7f8894; font-size:11px;")
             v.addWidget(lb2)
+
+        # ---- 署名（明文声明，单独一行；与下面那行「验签结论」分开）----
+        if prev.get("author"):
+            try:
+                ver = int(prev.get("version") or 0)
+            except (TypeError, ValueError):
+                ver = 0
+            lb_au = QLabel(T("署名：") + str(prev["author"]) + " v%d" % ver)
+            lb_au.setWordWrap(True)
+            v.addWidget(lb_au)
+        # ---- 验签结论（结论按状态换色；颜色走 theme.fg 兼容浅色主题）----
+        text, color, danger = self._verify_line(prev)
+        lb_sig = QLabel(text)
+        lb_sig.setWordWrap(True)
+        lb_sig.setStyleSheet("color:%s; font-size:12px;" % theme.fg(color))
+        v.addWidget(lb_sig)
+        if key_state == "changed":
+            lb_key = QLabel(T("该作者更换了签名密钥，请确认来源"))
+            lb_key.setWordWrap(True)
+            lb_key.setStyleSheet("color:%s; font-size:12px;"
+                                 % theme.fg("#e8a33d"))
+            v.addWidget(lb_key)
+        mode_now = str(prev.get("mode") or "")
+        if mode_now == "locked":
+            # 别写成「内容不可修改」：config.json 按设计不在基线里（port/tool.url
+            # 会被顺延与注入改写，host 会随用途改），改这些是查不出来的。
+            # 所以文案必须把「监听地址」也点名 —— 只写「端口」等于默认 host 被锁着，
+            # 说清边界，免得用户以为这是 DRM。
+            lb_lk = QLabel(T("此包为「锁死」模式：代码与界面不可修改"
+                             "（端口、监听地址等运行时配置除外），被改过将无法启动"))
+            lb_lk.setWordWrap(True)
+            lb_lk.setStyleSheet("color:#7f8894; font-size:11px;")
+            v.addWidget(lb_lk)
+        elif mode_now == "derivable":
+            lb_dv = QLabel(T("此包允许衍生：可以修改，改动会在你导出时记入来源链"))
+            lb_dv.setWordWrap(True)
+            lb_dv.setStyleSheet("color:#7f8894; font-size:11px;")
+            v.addWidget(lb_dv)
+        elif str(prev.get("baseline") or "") == "on_import":
+            # 老包没声明能不能改 → 不替作者加锁，但会记一份"导入时的样子"，
+            # 以后能核对（这句话别写成"改了会起不来"，实测确实能起）。
+            lb_bl = QLabel(T("此包没有声明是否可修改：导入时会记录一份内容基线"))
+            lb_bl.setWordWrap(True)
+            lb_bl.setStyleSheet("color:#7f8894; font-size:11px;")
+            v.addWidget(lb_bl)
 
         v.addWidget(QLabel(T("绑定到哪个 ComfyUI 实例？")))
         cb = QComboBox()
@@ -584,12 +685,55 @@ class ToolbenchPage(QWidget):
         v.addWidget(bb)
         if not dlg.exec():
             return None
+        # 验签失败要**两次**确认（决策 12）：一次问「还要继续吗」，
+        # 两次问「你知道风险吗」。有签名却对不上不存在良性解释，
+        # 一次确认太容易被手指记忆点过去。
+        if danger and not self._confirm_bad_pack():
+            return None
         return str(cb.currentData() or "")
 
+    def _confirm_bad_pack(self) -> bool:
+        """验签失败的两次确认 → True 才放行"""
+        a = QMessageBox.question(
+            self, T("签名校验失败"),
+            T("这个包带作者签名，但内容和签名对不上。\n"
+              "可能是传输中损坏，也可能有人改过它。\n\n仍要继续导入吗？"),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if a != QMessageBox.Yes:
+            return False
+        b = QMessageBox.warning(
+            self, T("风险确认"),
+            T("导入后它的内容与作者发布的版本可能不一致。\n"
+              "启动它等于运行一段来历不明的代码，确定知道风险吗？"),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        return b == QMessageBox.Yes
+
     def _export(self, bid: str, bench: dict):
-        """把工具台导出成 .cbench（含网页界面 + 绑定工作流）"""
+        """导出成 .workbench：先问署名/模式/版本（0.8.48）→ 再选落盘位置"""
+        from app import toolbench_origin as origin
         from app import toolbench_pack as pack
+        from app.ui.toolbench_pack_dialog import ExportPackDialog
+
+        bench = bench or reg.get(bid)
         name = str((bench or {}).get("name") or bid or "toolbench")
+        # 版本号预填「来源档案最后一层 +1」；模式沿用上次的（决策 5/7）
+        version, mode, prev_locked = 1, "locked", False
+        try:
+            state = origin.read_origin(reg.resolve_dir(bid))
+            prov = state.get("provenance") or []
+            last = prov[-1] if prov else {}
+            version = int(last.get("version") or 0) + 1
+            mode = state.get("mode") or "locked"
+            prev_locked = (mode == "locked")
+        except Exception:                   # noqa: BLE001 - 读不到就用默认值
+            version, mode, prev_locked = 1, "locked", False
+        # 原包锁死 → 「允许衍生」置灰（locked 要能真的锁住传播路径）
+        dlg = ExportPackDialog(self, version=max(1, version), mode=mode,
+                               allow_derivable=not prev_locked)
+        if not dlg.exec():
+            return
+        opts = dlg.values()
+
         safe = "".join(ch for ch in name
                        if ch not in '\\/:*?"<>|').strip() or bid
         dest, _f = QFileDialog.getSaveFileName(
@@ -597,14 +741,17 @@ class ToolbenchPage(QWidget):
             "ComfyHub %s (*%s)" % (T("工作台包"), pack.EXT))
         if not dest:
             return
-        res = pack.export_bench(bench or reg.get(bid), dest)
+        res = pack.export_bench(bench, dest, author=opts.get("author") or "",
+                                mode=opts.get("mode") or "locked",
+                                version=opts.get("version"))
         if not res.get("ok"):
             QMessageBox.warning(self, T("导出失败"), str(res.get("msg") or ""))
             return
-        show_toast(self.window(),
-                   T("已导出 %d 个文件（%s KB）")
-                   % (int(res.get("files") or 0),
-                      max(1, int(res.get("bytes") or 0) // 1024)), "ok")
+        msg = T("已导出 %d 个文件（%s KB）") % (
+            int(res.get("files") or 0),
+            max(1, int(res.get("bytes") or 0) // 1024))
+        warn = str(res.get("warn") or "")
+        show_toast(self.window(), msg + (" · " + warn if warn else ""), "ok")
 
     # ---------------------------------------------------------------- 生成
     def _open_gen(self, _checked: bool = False):
@@ -702,6 +849,13 @@ class ToolbenchPage(QWidget):
                 pass
         try:
             if d:
+                # 锁死的工作台带只读文件：「移入回收站」遇到只读项会直接失败，
+                # 锁死机制就变成「装了就删不掉」。删之前先把写权限放回来。
+                try:
+                    from app import toolbench_origin as origin
+                    origin.mark_writable(d)
+                except Exception:               # noqa: BLE001 - 放不开也照删
+                    pass
                 trash_path(d)               # 空/不存在静默返回（幂等）
         except Exception as e:              # noqa: BLE001 - 失败保留注册项
             QMessageBox.warning(self, T("删除工具台"), str(e)[:300])

@@ -1,5 +1,9 @@
 PySide6>=6.6
 psutil>=5.9
+# .cbench 工作台包：AES-256-GCM（0.8.47 容器加密）与 Ed25519（0.8.48 签名）
+# 都靠它，是**硬依赖**。以前它只是 paramiko 的传递依赖，paramiko 哪天换后端
+# （或改用自带的加密实现），导出/导入工作台包会整个崩，所以显式声明。
+cryptography>=42.0
 # SSH 传输（0.8.40 远程运维）：密码认证必须用 paramiko——ssh.exe 不接受 stdin 密码。
-# 传递依赖（cryptography / bcrypt / pynacl）由 pip 解析，不写在这里。
+# 其余传递依赖（bcrypt / pynacl）仍由 pip 解析，不在这里重复声明。
 paramiko>=5.1.0

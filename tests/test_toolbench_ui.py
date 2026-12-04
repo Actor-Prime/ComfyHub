@@ -184,8 +184,8 @@ check("3i 六个操作按钮（含导出）",
       all(cw.get(k) is not None
           for k in ("start", "web", "dir", "log", "exp", "del")))
 check("3i1 导出按钮文案", cw["exp"].text() == "导出", cw["exp"].text())
-check("3i2 导出按钮 tooltip 提到 .cbench",
-      ".cbench" in cw["exp"].toolTip(), cw["exp"].toolTip())
+check("3i2 导出按钮 tooltip 提到 .workbench",
+      ".workbench" in cw["exp"].toolTip(), cw["exp"].toolTip())
 check("3j 卡片滚动区在位", p._vlist is not None and p._vlist.count() >= 2,
       str(p._vlist.count() if p._vlist else 0))
 
@@ -290,7 +290,7 @@ menu = p._import_menu
 acts = [a.text() for a in menu.actions()] if menu is not None else []
 check("7a 菜单三项（文件夹 / zip / 工作台包）",
       acts == ["从文件夹导入…", "从 zip 文件导入…",
-               "从工作台包导入（.cbench）…"], str(acts))
+               "从工作台包导入（.workbench）…"], str(acts))
 menu.close()
 pump(0.2)
 

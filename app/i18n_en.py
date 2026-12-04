@@ -2070,7 +2070,7 @@ EN_DICT = {
     "已跳过启动实例：工具台能打开，但出图会失败":
         "Skipped starting the instance: the toolbench opens but "
         "generation will fail",
-    # ---------- 0.8.47 工具台打包 .cbench（导出 / 导入） ----------
+    # ---------- 0.8.47 工具台打包 .workbench（导出 / 导入） ----------
     "重新打开修复进度窗口（后台安装仍在继续）":
         "Reopen the repair progress window (the background install is still "
         "running)",
@@ -2081,11 +2081,12 @@ EN_DICT = {
     "导出": "Export",
     "导出工作台": "Export toolbench",
     "导出失败": "Export failed",
-    "打包成 .cbench 工作台包，可在别的电脑导入（含网页界面与绑定工作流）":
-        "Bundle this toolbench into a .cbench package that can be imported "
+    "打包成 .workbench 工作台包，可在别的电脑导入（含网页界面与绑定工作流）":
+        "Bundle this toolbench into a .workbench package that can be imported "
         "on another PC (web UI and bound workflow included)",
     "已导出 %d 个文件（%s KB）": "Exported %d files (%s KB)",
-    "从工作台包导入（.cbench）…": "Import from toolbench package (.cbench)\u2026",
+    "从工作台包导入（.workbench）…":
+        "Import from toolbench package (.workbench)\u2026",
     "导入工作台包": "Import toolbench package",
     "导入失败": "Import failed",
     "导入": "Import",
@@ -2102,6 +2103,65 @@ EN_DICT = {
     "工作流与网页界面都在包里，导入后点「启动」即可打开。":
         "The workflow and the web UI are inside the package. After importing, "
         "click Start to open it.",
+    # ---------- 0.8.48 工作台包签名与版权保护（导出对话框 / 导入验签） ----------
+    "导出工作台包": "Export toolbench package",
+    "作者名": "Author name",
+    "（必填）": " (required)",
+    "你的名字或团队名": "Your name or team name",
+    "此名称不经验证，仅作声明。包里的数字签名才证明「是谁发的」。":
+        "This name is a plain declaration and is not verified. Only the "
+        "digital signature in the package proves who published it.",
+    "导入后": "After import",
+    "锁死": "Locked",
+    "允许衍生": "Allow derivatives",
+    "原作者未开放二次修改":
+        "The original author did not allow further modification",
+    "导入后代码与界面不可修改（端口、监听地址等运行时配置除外，文件加只读属性并校验哈希）":
+        "Code and UI cannot be modified after import (runtime config such as "
+        "the port and listen address is excluded; files are read-only and "
+        "hashes are checked)",
+    "别人可以改，但改动必须留名（代价链会记下是谁改的）":
+        "Others may modify it, but every change is attributed (the provenance "
+        "chain records who changed what)",
+    "（默认原版本 +1，可改）": " (defaults to previous version +1, editable)",
+    "导出后可以用「导入工作台包」在别的电脑打开；"
+    "签名与文件哈希会一起进包。":
+        "After exporting you can open it on another PC with Import toolbench "
+        "package. The signature and file hashes travel with the package.",
+    "署名：": "Signed by: ",
+    "未署名": "unnamed",
+    "🟢 已验证签名 · %s v%d": "🟢 Signature verified · %s v%d",
+    "🟡 来源未经验证（无签名的老包或签名已被移除）":
+        "🟡 Origin unverified (an older package without a signature, or the "
+        "signature was removed)",
+    "🔴 内容与作者签名不符，可能已被修改":
+        "🔴 Content does not match the author's signature — it may have been "
+        "modified",
+    "该作者更换了签名密钥，请确认来源":
+        "This author has changed their signing key — please confirm the source",
+    "此包为「锁死」模式：代码与界面不可修改（端口、监听地址等运行时配置除外），被改过将无法启动":
+        "This package is Locked: its code and UI cannot be modified (runtime "
+        "config such as the port and listen address is excluded), and it will "
+        "not start once changed",
+    "此包允许衍生：可以修改，改动会在你导出时记入来源链":
+        "This package allows derivatives: you may modify it, and your changes "
+        "are recorded in the provenance chain when you export",
+    "此包没有声明是否可修改：导入时会记录一份内容基线":
+        "This package does not declare whether it may be modified. A content "
+        "baseline is recorded at import time",
+    "签名校验失败": "Signature check failed",
+    "包内容与签名清单不符":
+        "The package content does not match the signed file list",
+    "这个包带作者签名，但内容和签名对不上。\n"
+    "可能是传输中损坏，也可能有人改过它。\n\n仍要继续导入吗？":
+        "This package carries an author signature, but the content does not "
+        "match it.\nIt may have been corrupted in transit, or someone modified "
+        "it.\n\nImport it anyway?",
+    "风险确认": "Confirm the risk",
+    "导入后它的内容与作者发布的版本可能不一致。\n"
+    "启动它等于运行一段来历不明的代码，确定知道风险吗？":
+        "Its content may differ from what the author published.\nStarting it "
+        "means running code of unknown origin. Do you understand the risk?",
     # ---------- 0.8.42 T09 AI 生成对话框 ----------
     "描述": "Description",
     "描述一句话你想做的工具\u2026":

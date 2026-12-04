@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""工具台包 `.cbench`（0.8.47 客户需求）
+"""工具台包 `.workbench`（0.8.47 客户需求，0.8.48 由 `.cbench` 改名）
 
 客户原话：「可以导出工作台，要打包成一个特殊格式（其实就是压缩包加密后然后
 改后缀）……必须要带有网页的 UI 样式，就是其他电脑导入这个工作台包，能直接
@@ -158,7 +158,7 @@ print("\n[3] 导出")
 out = os.path.join(TMP_ROOT, "_out", "封面生成器")
 r = pack.export_bench(BENCH, out)
 check("3a 导出成功", r.get("ok") is True, str(r))
-check("3b 自动补 .cbench", r["path"].endswith(".cbench"), r.get("path", ""))
+check("3b 自动补 .workbench", r["path"].endswith(".workbench"), r.get("path", ""))
 check("3c 文件真的写了", os.path.isfile(r["path"]) and r["bytes"] > 0,
       str(r.get("bytes")))
 check("3d 文件数与收集一致", r["files"] == len(set(files)),
@@ -184,7 +184,29 @@ check("3j 三件套不全 → 拒绝导出",
       r3.get("ok") is False and "web/index.html" in r3.get("msg", ""),
       str(r3))
 check("3k 拒绝时不产出文件",
-      not os.path.isfile(os.path.join(TMP_ROOT, "_out", "bad.cbench")))
+      not os.path.isfile(os.path.join(TMP_ROOT, "_out", "bad.workbench")))
+
+# 0.8.48 改名：导出只产出 .workbench；老的 .cbench 只在**读取**侧兼容。
+# 单独开目录，免得干扰 4d「目录里只有一个文件」。
+_leg = os.path.join(TMP_ROOT, "_leg")
+r4 = pack.export_bench(BENCH, os.path.join(_leg, "老名字.cbench"))
+check("3l 调用方还传 .cbench → 落成 .workbench",
+      r4.get("path", "").endswith(".workbench"), r4.get("path", ""))
+check("3m 不会变成 .cbench.workbench 双后缀",
+      not r4.get("path", "").lower().endswith(".cbench.workbench"),
+      r4.get("path", ""))
+_old = os.path.join(_leg, "别人给的老包.cbench")
+with open(_old, "wb") as _f:
+    _f.write(read_all(r4["path"]))
+_man_old, _ = pack.read_manifest(_old)
+check("3n 老后缀文件照样能读（判魔数，不判后缀）",
+      _man_old.get("name") == "封面生成器", str(_man_old.get("name")))
+check("3o 常量口径：EXT 新 / LEGACY_EXT 老",
+      pack.EXT == ".workbench" and pack.LEGACY_EXT == ".cbench"
+      and pack.EXT_ALIASES == (".workbench", ".cbench"),
+      repr(pack.EXT_ALIASES))
+check("3p 魔数不跟着改名（改了老包全解不开）",
+      pack.MAGIC == b"CHBENCH1", repr(pack.MAGIC))
 
 
 # ============================================================ 4. 容器外形
@@ -380,7 +402,7 @@ check("9f 被拒后清临时目录", not os.path.isdir(_t4))
 reg.root = _orig_root
 fails = [r for r in RESULTS if not r[1]]
 print("\n" + "=" * 52)
-print(f"工具台包 .cbench：{len(RESULTS) - len(fails)}/{len(RESULTS)} 通过")
+print(f"工具台包 .workbench：{len(RESULTS) - len(fails)}/{len(RESULTS)} 通过")
 for n, _, d in fails:
     print(f"  FAIL {n}  [{d}]")
 sys.stdout.flush()

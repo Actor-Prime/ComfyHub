@@ -396,6 +396,37 @@ def import_zip(src: str) -> dict:
             _cleanup(staging)
 
 
+# ============================ 来源档案（0.8.48 版权保护） ============================
+
+def pack_state(bench_dir: str) -> dict:
+    """读工作台的来源档案 → {verify, locked, author, version, ...}（供 UI 一行显示）
+
+    `verify` 是**导入当时**的验签结论快照（origin.json 里存的那份）：
+    事后文件被改不会改这个值——那是 check_integrity 的活，两者分工明确。
+
+    纯读，绝不抛：档案缺失（文件夹导入、0.8.47 老包）→ 全默认值。
+    """
+    from app import toolbench_origin as origin
+    o = origin.read_origin(bench_dir)
+    prov = o.get("provenance") or []
+    last = prov[-1] if prov else {}
+    try:
+        version = int(last.get("version") or 0)
+    except (TypeError, ValueError):
+        version = 0
+    return {
+        "verify": str(o.get("verify") or "none"),
+        "locked": o.get("mode") == "locked",
+        "mode": str(o.get("mode") or ""),
+        "author": str(last.get("author") or ""),
+        "version": version,
+        "source_hash": str(o.get("source_hash") or ""),
+        # "signed" = 基线是作者给的；"on_import" = 导入时现算（老包）；
+        # "" = 没有基线（文件夹/zip 导入，启动校验不跑）
+        "baseline": str(o.get("baseline") or ""),
+    }
+
+
 # ============================ 生成结果五道校验 ============================
 
 def _nonempty(v) -> bool:

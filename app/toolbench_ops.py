@@ -22,6 +22,12 @@ pid_listening_on 回填），否则 stopped。
 
 测试打桩点：probe_status / subprocess.Popen / proc.* / psutil.pid_exists /
 webbrowser.open / _POLL_* 常量 / resolve_python 依赖的 tools_root。
+
+0.8.48 追加第 0 步（在四步之前）：**锁死的工作台先验内容**。
+`<工具台>/.cbench/origin.json` 里存着基线（签名包用作者给的那份，0.8.47 老包用
+导入时现算的那份），算一遍对不上就拒绝启动。为什么不是「只靠文件只读属性」：
+只读属性改一下 chmod 就没了，它只是让人「手滑改不动」，真正拦人的是哈希校验
+（设计决策 8）。**只管 locked**：derivable 与老包允许就地改（详见 start 里的注释）。
 """
 import json
 import os
@@ -34,6 +40,7 @@ import webbrowser
 import psutil
 
 from app import process as proc
+from app import toolbench_origin as origin
 from app import toolbench_registry as reg
 
 # ---- 时序常量（测试打桩：缩到毫秒级） ----
@@ -263,6 +270,24 @@ def start(bench: dict, python_exe: str, open_browser: bool = True) -> dict:
     if not d or not os.path.isdir(d):
         return {"ok": False, "port": 0, "pid": 0,
                 "msg": "工具台目录不存在", "warn": ""}
+    # ---- 0. 锁死的工作台：启动前先校验内容（设计决策 8 的第二半）----
+    # 只读属性挡不住改（chmod 回来就行），所以每次启动都拿 origin.json 的基线
+    # 重算一遍哈希。基线就存在工作台目录里，不再去读 .workbench 原文——
+    # 用户可能早把包删了。
+    #
+    # 判据是 `mode == "locked"`，**不是**「有没有基线」：
+    #   · derivable 的定义就是「允许衍生」，而衍生的第一步就是改文件。
+    #     改一行就起不来，那它和 locked 没区别，决策 5 的 B 选项就成了空壳。
+    #   · 老包（0.8.47 没有 mode）作者没表态，不该替他加锁 —— 升级后突然
+    #     起不来是兼容性事故。
+    # 两者的改动痕迹由导出时的 provenance 层负责留，不靠本地拦。
+    o = origin.read_origin(d)
+    if o.get("mode") == origin.MODE_LOCKED:
+        ok, bad = origin.check_integrity(d, o.get("files_sha256") or {})
+        if not ok:
+            return {"ok": False, "port": 0, "pid": 0, "warn": "",
+                    "msg": "此工作台已被修改，与导入时的内容不一致，"
+                           "无法启动（涉及 %d 个文件）" % len(bad)}
     port = int((bench or {}).get("port") or 0)
     if port <= 0:
         return {"ok": False, "port": 0, "pid": 0,
