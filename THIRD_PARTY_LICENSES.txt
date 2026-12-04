@@ -6,7 +6,7 @@ ComfyHub 本体以 MIT 许可发布（见 LICENSE）。
 本程序在运行与构建过程中使用以下第三方组件。各组件的版权归其各自作者所有，
 并遵循其各自的许可条款。完整的许可文本见各组件官方仓库。
 
-共 15 个第三方组件
+共 32 个第三方组件
 
 ------------------------------------------------------------------------------
 
@@ -14,21 +14,69 @@ altgraph 0.17.5
     License: MIT
     Source : https://github.com/ronaldoussoren/altgraph
 
-packaging 26.3
+bcrypt 5.0.0
+    License: Apache-2.0
+    Source : https://github.com/pyca/bcrypt/
+
+cffi 2.1.1
+    License: MIT
+    Source : https://github.com/python-cffi/cffi
+
+colorama 0.4.6
+    License: BSD License
+    Source : https://github.com/tartley/colorama
+
+comtypes 1.4.17
     License: （见项目主页）
+    Source : https://github.com/enthought/comtypes
+
+cryptography 50.0.2
+    License: Apache-2.0 OR BSD-3-Clause
+    Source : https://github.com/pyca/cryptography
+
+iniconfig 2.3.1
+    License: （见项目主页）
+    Source : https://github.com/pytest-dev/iniconfig
+
+invoke 3.0.3
+    License: （见项目主页）
+    Source : https://github.com/pyinvoke/invoke
+
+packaging 26.3
+    License: Apache-2.0 OR BSD-2-Clause
     Source : https://github.com/pypa/packaging
+
+paramiko 5.1.0
+    License: （见项目主页）
+    Source : https://github.com/paramiko/paramiko
 
 pefile 2024.8.26
     License: MIT
     Source : https://pypi.org/project/pefile/
 
-pip 26.1.2
+pillow 13.0.0
     License: （见项目主页）
+    Source : https://python-pillow.org
+
+pip 26.1.2
+    License: MIT
     Source : https://pip.pypa.io/
+
+pluggy 1.7.0
+    License: MIT
+    Source : https://github.com/pytest-dev/pluggy
 
 psutil 7.2.2
     License: BSD-3-Clause
     Source : https://pypi.org/project/psutil/
+
+pycparser 3.12
+    License: BSD-3-Clause
+    Source : https://github.com/eliben/pycparser
+
+Pygments 2.21.0
+    License: （见项目主页）
+    Source : https://pygments.org
 
 pyinstaller 6.22.3
     License: GNU General Public License v2 (GPLv2)
@@ -37,6 +85,10 @@ pyinstaller 6.22.3
 pyinstaller-hooks-contrib 2026.8
     License: Apache Software License
     Source : https://pypi.org/project/pyinstaller-hooks-contrib/
+
+PyNaCl 1.6.2
+    License: Apache-2.0
+    Source : https://github.com/pyca/pynacl
 
 PySide6 6.12.0
     License: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
@@ -58,6 +110,14 @@ PySide6_WebEngine 6.12.0.140
     License: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
     Source : https://pyside.org
 
+pytest 9.2.0
+    License: （见项目主页）
+    Source : https://docs.pytest.org/en/latest/
+
+pytest-timeout 2.4.0
+    License: MIT
+    Source : https://pypi.org/project/pytest-timeout/
+
 pywin32-ctypes 0.2.3
     License: BSD-3-Clause
     Source : https://pypi.org/project/pywin32-ctypes/
@@ -69,6 +129,14 @@ setuptools 84.0.0
 shiboken6 6.12.0
     License: LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
     Source : https://pyside.org
+
+uiautomation 2.0.29
+    License: Apache 2.0
+    Source : https://pypi.org/project/uiautomation/
+
+zstandard 0.25.0
+    License: （见项目主页）
+    Source : https://github.com/indygreg/python-zstandard
 
 ------------------------------------------------------------------------------
 

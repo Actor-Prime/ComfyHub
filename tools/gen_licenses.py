@@ -36,8 +36,23 @@ LGPL_NOTE = """
   · PySide6 源码：https://code.qt.io/cgit/pyside/pyside-setup.git/
 """
 
+# 有些包的元数据里 License 字段是空的、或直接指向一个页面，扫描出来只能是
+# 「（见项目主页）」。许可证声明是法律文本，含糊不如写准，所以这几项手工兜底。
+# 只补「元数据确实取不到」的包，不要拿这张表去覆盖元数据里写清楚的包。
+LICENSE_OVERRIDE = {
+    "cryptography": "Apache-2.0 OR BSD-3-Clause",
+    "packaging": "Apache-2.0 OR BSD-2-Clause",
+    "pip": "MIT",
+    "pynacl": "Apache-2.0",
+    "cffi": "MIT",
+    "pycparser": "BSD-3-Clause",
+}
+
 
 def license_of(dist):
+    name = (dist.metadata.get("Name") or "").strip().lower()
+    if name in LICENSE_OVERRIDE:      # 元数据取不准的那几个，手工写准
+        return LICENSE_OVERRIDE[name]
     lic = (dist.metadata.get("License") or "").strip()
     if len(lic) > 60:          # 有些包把整段文本塞进 License 字段
         lic = ""
