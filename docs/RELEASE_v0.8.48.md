@@ -64,4 +64,6 @@
 
 **校验值**
 
-- 安装包：`ComfyHub_Setup_0.8.48.exe`（SHA256 见 Release 附件说明）
+- 安装包：`ComfyHub_Setup_0.8.48.exe`（47.9 MB）
+- SHA256：`53d88f47f70a5d1d79473a0ab38f28c619a7608d702790997db63174f7f623fd`
+- 同 Release 附件 `ComfyHub_Setup_0.8.48.exe.sha256.txt`，下载后可 `certutil -hashfile` 核对
