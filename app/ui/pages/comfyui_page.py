@@ -23,6 +23,7 @@ from app.i18n import T
 from app.ui import theme
 from app.ui.theme import card_table
 from app.ui.pages.remote_ops_page import RemoteOpsPanel
+from app.ui.dirty_watch import DirtyWatcher
 
 
 class _Row(QFrame):
@@ -268,9 +269,19 @@ class ComfyuiPage(QWidget):
         # 远程运维字段（2026-12-01，0.8.40）：取值来源 = 「🛠 远程运维」页签的
         # `self.remote_ops.collect()`（0.8.40 T05 接线）。第一批曾用 `_ops_values`
         # 兜底（那时还没有页签），现在必须走页签，否则「页签改了保存不生效」。
+        # ---- 未保存拦截（2026-12 客户反馈：改了设置没点保存就关窗，改动没了）----
+        # 表单加载基准 _loaded 只用于保存时 diff，这里补一个「哪份表单对应哪个实例」
+        # 的记号：切实例时 cb_inst 先变、load_current 后跑，靠它才能把改动存回正确的实例。
+        self._loaded_inst_id = None
+        self._loaded_shared = None      # 共享外挂库（Tab3）的加载基准
+        self._dirty_state = False
+        self._dirty_text = ""
+        self._err_widgets = []
         self._build()
         self.load_current()
         self.load_shared()          # 共享外挂库是全局设置，只加载一次
+        # 防抖器必须在控件建好之后挂（它要递归 findChildren 找输入控件）
+        self._dirty_watch = DirtyWatcher(self, self._refresh_dirty)
 
     # ---------- 构建 ----------
     def _build(self):
@@ -702,6 +713,11 @@ class ComfyuiPage(QWidget):
         # ---- 底部：保存 / 删除（全局）----
         bottom = QHBoxLayout()
         bottom.setContentsMargins(18, 0, 18, 12)
+        # 未保存状态（2026-12）：与系统设置页底栏同款式（11px 灰字）。
+        # 有未保存项 → 「● N 项修改未保存」；保存成功 → 「已保存 · HH:MM:SS」
+        self.lb_dirty = QLabel("")
+        self.lb_dirty.setStyleSheet("color:#6f7885; font-size:11px;")
+        bottom.addWidget(self.lb_dirty)
         bottom.addStretch()
         b_save = QPushButton("保存设置")
         b_save.setObjectName("SaveBtn")
@@ -722,8 +738,18 @@ class ComfyuiPage(QWidget):
         self.tabs.setTabVisible(3, False)
 
     # ---------- 数据 ----------
-    def load_current(self):
+    def load_current(self, force: bool = False):
+        """把当前实例读进表单
+
+        force=True：调用方已确认可以丢弃未保存改动（「放弃修改」/保存成功后的重载）。
+        切实例时的拦截（规格 10）：有未保存修改先弹框，取消则一格都不重填。
+        """
         inst = self.mainwin.current_inst()
+        _iid = (inst or {}).get("id")
+        if (not force) and getattr(self, "_loaded", None) is not None \
+                and _iid != getattr(self, "_loaded_inst_id", None) and self.is_dirty():
+            if not self._confirm_switch_away():
+                return          # 取消：留在用户改过的表单上，不覆盖一个字段
         self.b_del.setEnabled(inst is not None)
         if not inst:
             for w in (self.ed_name, self.ed_path, self.ed_models, self.ed_python,
@@ -738,6 +764,7 @@ class ComfyuiPage(QWidget):
             self._apply_kind_visibility()
             self.remote_ops.clear()
             self._loaded = None
+            self._loaded_inst_id = None
             return
         self.ed_name.setText(inst.get("name", ""))
         # 远程运维字段（0.8.40）：页签控件与实例值双向同步（collect() 是取值唯一入口）
@@ -823,6 +850,7 @@ class ComfyuiPage(QWidget):
         self._update_state()
         # 记下「界面上看到的值」作为保存对比基准（空字段已在此前填成默认值）
         self._loaded = self._snapshot()
+        self._loaded_inst_id = _iid
 
     # ---------- 内核版本 ----------
     def _km(self):
@@ -1069,6 +1097,12 @@ class ComfyuiPage(QWidget):
             QMessageBox.warning(self, "切换失败", msg[:400])
 
     def on_show(self):
+        # 有未保存改动就别重填（2026-12）：切页拦截已经处理过一次，这里再兜一层，
+        # 免得「保存失败 → 主窗切回来标红」时把用户填的错值直接冲掉，
+        # 用户连看都看不到自己错在哪。
+        if self.is_dirty():
+            self._refresh_dirty()
+            return
         self.load_current()
 
     def on_instance_changed(self):
@@ -1495,6 +1529,295 @@ class ComfyuiPage(QWidget):
         d.update(self.remote_ops.collect())
         return d
 
+    # ---------------- 未保存拦截接口（2026-12 客户反馈） ----------------
+    # 三页统一接口（主窗只调这几个）：is_dirty() / unsaved_items() /
+    # unsaved_changes() / save_pending() / revert_pending()。
+    _SHARED_LABELS = {"shared_models_enabled": "共享外挂库",
+                      "shared_models_root": "共享库挂载根目录"}
+
+    def _inst_for_save(self):
+        """保存目标 = 这张表单对应的实例
+
+        坑：切实例时 cb_inst 先变、load_current 后跑，此刻 mainwin.current_inst()
+        已经是新实例；直接拿它写回会把实例 A 的表单值灌进实例 B。
+        """
+        iid = getattr(self, "_loaded_inst_id", None)
+        cur = self.mainwin.current_inst()
+        if iid and (cur or {}).get("id") != iid:
+            for i in (self.cfg.get("instances") or []):
+                if i.get("id") == iid:
+                    return i
+        return cur
+
+    def _keep_old_secrets(self, d: dict, inst: dict) -> dict:
+        """把「留空 = 保持原值」的凭证字段在**两边**都归一成同一个值
+
+        坑（2026-12 找出来的老问题）：`load_current` 故意不回填凭证（只留灰字提示），
+        所以 `_loaded` 里 auth_value / 口令全是空串，而保存侧又会把「空」当成「原值」，
+        两边口径不一致 → 每次打开远程实例什么都没改，改动清单里也会多一条
+        「凭证 （空） → （已更新，不回显）」。这里统一按「空 = 原值」补齐。
+        """
+        out = dict(d or {})
+        if str(out.get("kind") or "local") != "remote":
+            return out
+        for key in ("auth_value", "auth_user", "auth_pass",
+                    "ssh_password", "ssh_key_passphrase"):
+            if not out.get(key):
+                out[key] = inst.get(key) or ""
+        return out
+
+    def _diff_pairs(self) -> list:
+        """表单当前值 vs 加载基准 → 改动清单（口径与 _save 完全一致）"""
+        from app.ui.changes_dialog import diff_changes
+        inst = self._inst_for_save()
+        if not inst:
+            return []                   # 没有实例 = 没有可保存的东西，别报假的脏
+        if getattr(self, "_loaded", None) is None:
+            return []
+        if inst.get("id") != getattr(self, "_loaded_inst_id", None):
+            # 表单不属于这个实例（配置被整体换掉 / 还没重填）→ 无从判断，别报假的脏
+            return []
+        old = dict(self._loaded)
+        new = self._snapshot()
+        if not new["name"]:
+            new["name"] = inst.get("name") or ""
+        old = self._keep_old_secrets(old, inst)
+        new = self._keep_old_secrets(new, inst)
+        # 凭证不回显：这两个值绝不能在屏幕上打印出来（旁边可能有人看着）
+        _disp_old = dict(old)
+        _disp_new = dict(new)
+        for _k in ("auth_value", "auth_pass", "ssh_password", "ssh_key_passphrase"):
+            _o = old.get(_k) or ""
+            _n = _disp_new.get(_k) or ""
+            if _o and _n != _o:
+                _disp_old[_k] = "（已设置，不回显）"
+            if _n and _n != _o:
+                _disp_new[_k] = "（已更新，不回显）"
+        return diff_changes(_disp_old, _disp_new, self._SAVE_LABELS,
+                            defaults=self._SAVE_EMPTY_TEXT)
+
+    def _shared_snapshot(self) -> dict:
+        """Tab3「共享外挂库」2 项的当前取值（与 _save_shared 的落盘口径一致）"""
+        return {"shared_models_enabled": bool(self.ck_share.isChecked()),
+                "shared_models_root": self.ed_share_root.text().strip().rstrip("\\/")}
+
+    def _shared_pairs(self) -> list:
+        """共享外挂库 2 项的改动（独立按钮只管这 2 项，但脏提示要算上）"""
+        from app.ui.changes_dialog import diff_changes
+        if self._loaded_shared is None:
+            return []
+        return diff_changes(self._loaded_shared, self._shared_snapshot(),
+                            self._SHARED_LABELS)
+
+    def is_dirty(self) -> bool:
+        """有没有未保存的修改（主窗在退出 / 切页前调它）"""
+        return bool(self.unsaved_changes())
+
+    def unsaved_changes(self) -> list:
+        """未保存的改动 [(字段名, 旧值, 新值), ...]：实例字段 + 共享库 2 项"""
+        return list(self._diff_pairs()) + list(self._shared_pairs())
+
+    def unsaved_items(self) -> list:
+        """未保存项的中文清单（复用 _SAVE_LABELS 的字段名给人看）"""
+        return [str(p[0]) for p in self.unsaved_changes()]
+
+    def _mark_saved(self) -> None:
+        """底栏给个即时反馈（与系统设置页同款式）"""
+        import datetime as _dt
+        self._dirty_state = False
+        self._dirty_text = ""
+        self.lb_dirty.setText("已保存 · %s" % _dt.datetime.now().strftime("%H:%M:%S"))
+
+    def _refresh_dirty(self) -> None:
+        """重算脏状态并刷新底栏灰字（DirtyWatcher 防抖后调）"""
+        if getattr(self, "_err_widgets", None) and self._snapshot() != getattr(
+                self, "_err_snapshot", None):
+            self._clear_error_flags()
+        try:
+            n = len(self.unsaved_items())
+        except Exception:                   # noqa: BLE001 - 底栏提示不许影响操作
+            return
+        if n:
+            txt = T("●") + " %d " % n + T("项修改未保存")
+            if self.lb_dirty.text() != txt:
+                self.lb_dirty.setText(txt)
+            self._dirty_text = txt
+            self._dirty_state = True
+        elif self._dirty_state and self.lb_dirty.text() == self._dirty_text:
+            self.lb_dirty.setText("")       # 只有上一条确实是脏提示才清空
+            self._dirty_state = False
+        else:
+            self._dirty_state = False
+
+    def _touch_dirty(self) -> None:
+        """信号打不到的地方手动招呼一声（代码里改控件值时用）"""
+        watcher = getattr(self, "_dirty_watch", None)
+        if watcher is not None:
+            watcher.poke()
+
+    def revert_pending(self) -> None:
+        """「放弃修改」= 把表单回滚到上次加载/保存的值
+
+        本页有干净的加载入口，`load_current` 读的就是实例配置（= `_loaded` 的来源），
+        所以直接强制重载即可，不用另写一套 47 键的反向映射。
+        Tab3 那 2 项是全局设置、重填实例表单不会碰，必须显式 load_shared 回滚。
+        """
+        self.load_shared()
+        self.load_current(force=True)
+        self._refresh_dirty()
+
+    def _confirm_switch_away(self) -> bool:
+        """切实例前拦一次（规格 10）：返回 True = 可以重填
+
+        保存失败 → 停在原表单并把出错字段标红（不许静默丢弃，也不许假装存好了）。
+        """
+        from app.ui.changes_dialog import ask_changes
+        act = ask_changes(self, T("有未保存的修改"), self.unsaved_changes(),
+                          T("确认保存"))
+        if act == "save":
+            state, _why = self.save_pending()
+            return state == "saved"
+        if act == "discard":
+            self.load_shared()          # Tab3 是全局设置，重填实例表单碰不到它
+            return True
+        return False
+
+    def _flag_error(self, widget, why: str) -> None:
+        """保存失败 → 把出错的控件标红并说明原因（规格：绝不静默退出）"""
+        try:
+            widget.setStyleSheet("border:1px solid #e8635a; border-radius:4px;")
+            widget.setToolTip(str(why))
+            widget.setFocus()
+            self._err_widgets.append(widget)
+            self._err_snapshot = self._snapshot()
+        except Exception:                   # noqa: BLE001 - 标红失败不能反过来阻断流程
+            pass
+
+    def _clear_error_flags(self) -> None:
+        for w in getattr(self, "_err_widgets", []):
+            try:
+                w.setStyleSheet("")
+                w.setToolTip("")
+            except Exception:               # noqa: BLE001
+                pass
+        self._err_widgets = []
+
+    def _write_shared(self) -> None:
+        """把 Tab3 的 2 项写进系统设置 + 同步托管挂载表
+
+        Tab3 的独立按钮和「保存并继续」共用这一段，避免两处口径不一致。
+        """
+        from app import model_paths
+        on = bool(self.ck_share.isChecked())
+        root = self.ed_share_root.text().strip().rstrip("\\/")
+        st = self.cfg.setdefault("settings", {})
+        st["shared_models_enabled"] = on
+        st["shared_models_root"] = root
+        try:                      # 关掉就删 yaml，别留僵尸挂载
+            model_paths.sync_shared_config(root, on)
+        except Exception:
+            log_exc("sync_shared_config")
+        self._on_share_toggled(on)
+        self._refresh_share_state()
+
+    def save_pending(self) -> tuple:
+        """静默保存当前未保存项 → (状态, 说明)，状态 ∈ saved / cancel / fail
+
+        与 _save 的区别（不合并：_save 是用户点「保存设置」的完整流程，动它风险大）：
+          · 不弹「已保存 / 需重启」这类信息框 —— 主窗随后就要退出/切页了；
+          · 校验失败改为标红字段 + 返回原因，由调用方决定停在哪一页；
+          · 保存确认框（changes_dialog）保留：规格允许它当第二层弹框；
+          · 跳过「http 明文告警」模态 —— 那是第三层框，规格要求最多两层
+            （下次正常保存时仍会提示一次，不会漏掉这条安全提醒）。
+        """
+        from app.ui.changes_dialog import confirm_changes
+        inst = self._inst_for_save()
+        if inst is None:
+            return ("fail", "还没有选中实例")
+        self._clear_error_flags()
+        new = self._snapshot()
+        if not new["name"]:
+            new["name"] = inst.get("name") or ""
+        if new.get("kind") == "remote":
+            # 凭证留空 = 保持原值（同 _save 口径）
+            for _k in ("auth_value", "auth_user", "auth_pass"):
+                if not new.get(_k):
+                    new[_k] = inst.get(_k) or ""
+            for _k in ("ssh_password", "ssh_key_passphrase"):
+                if not str(new.get(_k) or ""):
+                    new[_k] = inst.get(_k) or ""
+            if not str(new.get("base_url") or "").strip():
+                why = ("连接方式选了「远程实例」，但访问地址是空的。"
+                       "请填写对方 ComfyUI 的地址，或把连接方式改回「本机实例」。")
+                self._flag_error(self.ed_url, why)
+                return ("fail", why)
+            if not str(new.get("ssh_start_cmd") or "").strip():
+                why = "启动命令不能为空（到「🛠 远程运维」页签填一条，或点「恢复默认」）。"
+                self._flag_error(self.remote_ops.pt_start, why)
+                return ("fail", why)
+            if not str(new.get("ssh_stop_cmd") or "").strip():
+                why = "停止命令不能为空（到「🛠 远程运维」页签填一条，或点「恢复默认」）。"
+                self._flag_error(self.remote_ops.pt_stop, why)
+                return ("fail", why)
+        if new["mount_enabled"]:
+            if not new["mount_dir"]:
+                why = "已勾选「启用挂载模型目录」，但还没选目录。"
+                self._flag_error(self.ed_mount, why)
+                return ("fail", why)
+            if not os.path.isdir(new["mount_dir"]):
+                why = "挂载目录不存在：" + str(new["mount_dir"])
+                self._flag_error(self.ed_mount, why)
+                return ("fail", why)
+        changes = self._diff_pairs()
+        if changes and not confirm_changes(self, "实例「%s」" % inst.get("name"),
+                                           changes, T("保存并继续")):
+            return ("cancel", "已取消保存")
+        # 写回：与 _save 同一套（_TRACK 逐键 + engine + 旧字段清理）
+        # 先留一份快照：写盘失败时要把 inst / settings 都还原，否则内存里已经是
+        # 新值、磁盘上还是旧值，用户改对再存会把上一轮的半成品一起落盘。
+        inst_snap = dict(inst)
+        for k in self._TRACK:
+            if k in new:
+                inst[k] = new[k]
+        _eng = new["engine"]
+        inst["engine_backend"] = _eng[0]
+        inst["engine_index"] = _eng[1]
+        inst.pop("device", None)
+        inst.pop("cuda_device", None)
+        st = self.cfg.setdefault("settings", {})
+        st_snap = dict(st)
+        st.pop("expert_mode", None)
+        st.pop("launch", None)
+        if self._shared_pairs():
+            self._write_shared()
+        try:
+            save_config(self.cfg)
+        except Exception as e:              # noqa: BLE001 - 写盘失败不许静默退出
+            # 磁盘没写成功 → 内存整份回滚（inst 是 cfg["instances"] 里的同一个对象，
+            # 只能原地 clear+update，不能换字典）
+            inst.clear()
+            inst.update(inst_snap)
+            st.clear()
+            st.update(st_snap)
+            try:
+                # 共享目录的 yaml 也可能已经被 _write_shared 改过 → 按回滚后的
+                # settings 再同步一次（尽力而为，失败不影响报错主流程）
+                from app import model_paths as _mp
+                _mp.sync_shared_config(str(st.get("shared_models_root") or ""),
+                                       bool(st.get("shared_models_enabled")))
+            except Exception:               # noqa: BLE001
+                pass
+            why = "写入配置失败：%s" % str(e)
+            self._refresh_dirty()           # 改动还在 → 底栏继续挂着「N 项未保存」
+            self.lb_dirty.setText(T("❌ 保存失败：") + why)
+            return ("fail", why)
+        self.mainwin._sync_instances()
+        self._loaded = dict(new)          # 基准跟着更新（同 _save）
+        self._loaded_inst_id = inst.get("id")
+        self._loaded_shared = self._shared_snapshot()
+        self._mark_saved()
+        return ("saved", "")
+
     def _save(self):
         from app.ui.changes_dialog import (diff_changes, confirm_changes,
                                            _restart_required_keys)
@@ -1603,6 +1926,8 @@ class ComfyuiPage(QWidget):
         save_config(self.cfg)
         self.mainwin._sync_instances()
         self._loaded = dict(new)      # 基准跟着更新，连点保存不会再刷一堆假改动
+        self._loaded_inst_id = inst.get("id")
+        self._mark_saved()            # 底栏「已保存 · HH:MM:SS」，脏提示随之消失
         # 保存成功提示（2026-12 用户报障，需求修正：仅运行中保存才提示重启）：
         # 改动含「启动时才生效」的字段**且实例正在运行**时，说清「当前运行的
         # 实例不会自动生效、要停止再启动」并列出具体项——否则用户看到「已保存」
@@ -1923,6 +2248,9 @@ class ComfyuiPage(QWidget):
         self.ed_share_root.blockSignals(False)
         self._on_share_toggled(self.ck_share.isChecked())   # 关掉时目录行置灰
         self._refresh_share_state()
+        # 脏判定基准（2026-12）：Tab3 的 2 项只由「保存共享库设置」按钮落盘，
+        # 但它们的未保存状态要和实例字段一起显示、一起拦截
+        self._loaded_shared = self._shared_snapshot()
 
     def _on_share_toggled(self, on):
         self.ed_share_root.setEnabled(bool(on))
@@ -1980,15 +2308,12 @@ class ComfyuiPage(QWidget):
         same = (bool(st.get("shared_models_enabled")) == on
                 and str(st.get("shared_models_root") or "").rstrip("\\/")
                 == (root if on else str(st.get("shared_models_root") or "").rstrip("\\/")))
-        st["shared_models_enabled"] = on
-        st["shared_models_root"] = root
+        # 只写这 2 项（实例表单里的改动一个字节都不碰）→ Tab1 改完误点本按钮不会丢
+        self._write_shared()
         save_config(self.cfg)
-        try:                      # 关掉就删 yaml，别留僵尸挂载
-            model_paths.sync_shared_config(root, on)
-        except Exception:
-            log_exc("sync_shared_config")
-        self._on_share_toggled(on)
-        self._refresh_share_state()
+        # 基准跟着走：本按钮存下的 2 项不再算脏，其它 tab 的改动照旧显示照旧拦
+        self._loaded_shared = self._shared_snapshot()
+        self._refresh_dirty()
         if same:
             QMessageBox.information(self, "ComfyHub", "没有改动，无需保存")
         else:

@@ -53,8 +53,15 @@ def diff_changes(old: dict, new: dict, labels: dict,
     return out
 
 
-def confirm_changes(parent, title: str, changes: list, save_label: str = "保存") -> bool:
-    """弹出改动清单；返回 True = 用户确认保存。无改动时应跳过调用本函数。"""
+def _build_changes_dialog(parent, title: str, changes: list, save_label: str,
+                          head_text: str, note_text: str,
+                          with_discard: bool = False):
+    """改动清单窗的公共渲染（两个入口共用一套 UI，别复制两套）
+
+    changes: [(字段名, 旧值, 新值), ...]，直接用 diff_changes 的输出。
+    with_discard=False → 只有「取消 / 保存」两个按钮（保存前确认的老用法）；
+    with_discard=True  → 多一个「放弃修改」，给「未保存修改拦截」用。
+    """
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
                                    QListWidget, QPushButton)
@@ -63,11 +70,13 @@ def confirm_changes(parent, title: str, changes: list, save_label: str = "保存
     dlg.setWindowTitle(title)
     dlg.setModal(True)
     dlg.setMinimumWidth(430)
+    dlg._choice = ""                    # save / discard / ""（取消）
     v = QVBoxLayout(dlg)
     v.setSpacing(8)
 
-    tip = QLabel(f"本次将保存 {len(changes)} 处修改：")
+    tip = QLabel(head_text)
     tip.setStyleSheet("font-weight:bold;")
+    tip.setWordWrap(True)
     v.addWidget(tip)
 
     lst = QListWidget()
@@ -76,7 +85,7 @@ def confirm_changes(parent, title: str, changes: list, save_label: str = "保存
         lst.addItem(f"{label}：{_fmt(o, 40)}  →  {_fmt(n, 40)}")
     v.addWidget(lst, 1)
 
-    note = QLabel("确认无误再保存；点「取消」不会写入任何内容。")
+    note = QLabel(note_text)
     note.setWordWrap(True)
     note.setStyleSheet("color:#8a93a3; font-size:11px;")
     v.addWidget(note)
@@ -86,16 +95,61 @@ def confirm_changes(parent, title: str, changes: list, save_label: str = "保存
     b_cancel = QPushButton("取消")
     b_cancel.clicked.connect(dlg.reject)
     h.addWidget(b_cancel)
+    b_discard = None
+    if with_discard:
+        # 次要动作：不加 accent、不设默认按钮，防手滑回车把改动丢掉
+        b_discard = QPushButton("放弃修改")
+        b_discard.clicked.connect(lambda: _choose(dlg, "discard"))
+        h.addWidget(b_discard)
     b_ok = QPushButton(save_label)
     b_ok.setProperty("accent", True)
     b_ok.setDefault(True)
-    b_ok.clicked.connect(dlg.accept)
+    b_ok.clicked.connect(lambda: _choose(dlg, "save"))
     h.addWidget(b_ok)
     v.addLayout(h)
 
-    for w in (tip, lst, note, b_cancel, b_ok):
+    focusables = [tip, lst, note, b_cancel, b_ok]
+    if b_discard is not None:
+        focusables.insert(-1, b_discard)
+    for w in focusables:
         w.setFocusPolicy(Qt.StrongFocus)
+    return dlg
+
+
+def _choose(dlg, choice: str) -> None:
+    """记下三态选择再关窗（放弃修改与确认保存都走这里）"""
+    dlg._choice = choice
+    dlg.accept()
+
+
+def confirm_changes(parent, title: str, changes: list, save_label: str = "保存") -> bool:
+    """弹出改动清单；返回 True = 用户确认保存。无改动时应跳过调用本函数。
+
+    签名与「返回 bool」的语义保持不变 —— 三个页面的保存流程都靠它。
+    """
+    from PySide6.QtWidgets import QDialog
+    dlg = _build_changes_dialog(
+        parent, title, changes, save_label,
+        head_text=f"本次将保存 {len(changes)} 处修改：",
+        note_text="确认无误再保存；点「取消」不会写入任何内容。")
     return dlg.exec() == QDialog.Accepted
+
+
+def ask_changes(parent, title: str, changes: list, save_label: str = "保存",
+                tip: str = None) -> str:
+    """「有未保存的修改」拦截框 → `save` / `discard` / `cancel`
+
+    2026-12 客户定稿：「用确认保存那个框就行了，改一下字符，改成确认保存，
+    还有一个放弃修改，还有一个取消」。所以复用同一套渲染，只是换成警示文案 +
+    多一个「放弃修改」。Esc / 关窗一律当 cancel（一个字节都不动最安全）。
+    """
+    dlg = _build_changes_dialog(
+        parent, title, changes, save_label,
+        head_text=f"以下 {len(changes)} 处修改尚未保存，关闭或切换后将丢失：",
+        note_text=tip or "先保存或放弃这些修改，才能继续；点「取消」留在此处。",
+        with_discard=True)
+    dlg.exec()
+    return dlg._choice or "cancel"
 
 
 # ==================== 启动时才生效的字段（保存后需重启实例） ====================

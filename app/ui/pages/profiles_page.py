@@ -15,8 +15,10 @@ from PySide6.QtWidgets import (
 
 from app import kernel_store, profiles, health_check
 from app.config import VRAM_MODES
+from app.i18n import T
 from app.workflow_scan import load_workflow, extract_class_types
 from app.ui.theme import fit_table, card_table
+from app.ui.dirty_watch import DirtyWatcher
 from app.workers import swap_worker
 
 LAUNCH_MODES = {
@@ -468,8 +470,16 @@ class ProfilesPage(QWidget):
         self._worker = None
         self._launched = {}      # name -> prepare_launch 产物（停靠用）
         self._loading = False
+        # ---- 未保存拦截（2026-12 客户反馈：改了设置没点保存就关窗，改动没了）----
+        self._baseline = None    # 表单加载时的取值（判脏基准）
+        self._loaded_name = ""   # 表单当前对应哪个模式（切换模式时要靠它认人）
+        self._dirty_state = False
+        self._dirty_text = ""
+        self._err_widgets = []
         self._build()
         self.refresh()
+        # 防抖器要在控件建好之后挂（递归 findChildren 找输入控件）
+        self._dirty_watch = DirtyWatcher(self, self._refresh_dirty)
 
     def _build(self):
         root = QVBoxLayout(self)
@@ -596,9 +606,14 @@ class ProfilesPage(QWidget):
 
         # 操作条
         ops = QHBoxLayout()
+        # 未保存状态（2026-12）：与系统设置页底栏同款式（11px 灰字）
+        self.lb_dirty = QLabel("")
+        self.lb_dirty.setStyleSheet("color:#6f7885; font-size:11px;")
+        ops.addWidget(self.lb_dirty)
         self.lb_state = QLabel("—")
         self.lb_state.setStyleSheet("color:#9aa4b2;")
         ops.addWidget(self.lb_state)
+        ops.addSpacing(10)
         ops.addStretch()
         self.b_save = QPushButton("💾 保存修改")
         self.b_save.clicked.connect(self._save)
@@ -678,11 +693,40 @@ class ProfilesPage(QWidget):
     def _on_select(self):
         if self._loading:
             return
-        p = self._current_profile()
+        name = self._current_name()
+        # 未保存拦截（规格 10）：
+        #   · 同一模式不重填 —— refresh() 会回调到这里，重填等于把用户刚改的值冲掉；
+        #   · 换模式才重填，重填前弹框；取消则把选中行退回原模式，表单一个字都不动。
+        if self.is_dirty():
+            if name == self._loaded_name:
+                self._sync_buttons()
+                return
+            if not self._confirm_switch_away():
+                self._select_row_by_name(self._loaded_name)
+                return
+        self._fill_form(self._current_profile())
+        self._sync_buttons()
+
+    def _select_row_by_name(self, name: str):
+        """把选中行退回指定模式（取消切换时用，静默不触发重填）"""
+        for r in range(self.tb.rowCount()):
+            it = self.tb.item(r, 0)
+            if it and it.text() == name:
+                self._loading = True
+                self.tb.selectRow(r)
+                self._loading = False
+                self._sync_buttons()
+                return
+
+    def _fill_form(self, p):
+        """把模式数据填进右侧表单，并把当前值记成判脏基准"""
         self._loading = True
-        if p is None:
-            self.lb_state.setText("—")
-        else:
+        try:
+            if p is None:
+                self.lb_state.setText("—")
+                self._baseline = None
+                self._loaded_name = ""
+                return
             self.cb_kernel.setCurrentIndex(max(
                 0, self.cb_kernel.findData(p.get("kernel_version"))))
             self.cb_deps.setCurrentText(p.get("deps_mode", "L1"))
@@ -701,8 +745,10 @@ class ProfilesPage(QWidget):
             self.ed_notes.setPlainText(p.get("notes", ""))
             self.lb_state.setText(
                 f"模式「{p['name']}」· 创建于 {p.get('created', '?')}")
-        self._loading = False
-        self._sync_buttons()
+            self._loaded_name = str(p.get("name") or "")
+            self._baseline = self._collect()
+        finally:
+            self._loading = False
 
     def _mark_dirty(self, *_):
         if not self._loading:
@@ -803,6 +849,9 @@ class ProfilesPage(QWidget):
         if base not in p["workflows"]:
             p["workflows"].append(base)
         profiles.save_profile(p)
+        # 先手动补一行：若表单还有别的未保存改动，下面的 _on_select 会跳过重填，
+        # 不补的话列表看着像「点了没反应」
+        self.lw_wf.addItem(QListWidgetItem(base))
         self._on_select()
         self._log(f"[启动模式] 工作流已拷入「{p['name']}」：{base}")
 
@@ -814,7 +863,157 @@ class ProfilesPage(QWidget):
         name = self.lw_wf.item(row).text()
         p["workflows"] = [w for w in p["workflows"] if w != name]
         profiles.save_profile(p)
+        self.lw_wf.takeItem(row)        # 同上：表单脏时 _on_select 会跳过重填
         self._on_select()
+
+    # ---------------- 未保存拦截接口（2026-12 客户反馈） ----------------
+    # 三页统一接口（主窗只调这几个）：is_dirty() / unsaved_items() /
+    # unsaved_changes() / save_pending() / revert_pending()。
+    # 注意：本页落盘走 profiles.save_profile（profile.json），**不是** save_config。
+    _SAVE_LABELS = {
+        "kernel_version": "内核快照", "deps_mode": "依赖模式",
+        "launch_mode": "隔离方式", "port": "端口", "vram_mode": "显存优化",
+        "args": "额外参数", "models_dir": "模型目录", "notes": "备注",
+    }
+
+    def _collect(self) -> dict:
+        """表单当前取值（键与 profile.json 一致，与 _save 同一口径）"""
+        return {
+            "kernel_version": self.cb_kernel.currentData() or "",
+            "deps_mode": self.cb_deps.currentText(),
+            "launch_mode": self.cb_launch.currentData() or "auto",
+            "port": int(self.sp_port.value()),
+            "vram_mode": self.cb_vram.currentText(),
+            "args": self.ed_args.text().strip(),
+            "models_dir": self.ed_models.text().strip(),
+            "notes": self.ed_notes.toPlainText(),
+        }
+
+    def _profile_for_save(self):
+        """保存目标 = 表单对应的那个模式
+
+        坑：切换模式时 tb 的选中行先变、重填后跑，此时 _current_profile() 已经是
+        新模式；照它写回会把旧表单的值灌进新模式。
+        """
+        name = self._loaded_name or self._current_name()
+        return profiles.load_profile(name) if name else None
+
+    def _diff_pairs(self) -> list:
+        """表单当前值 vs 加载基准 → 改动清单"""
+        from app.ui.changes_dialog import diff_changes
+        if not self._baseline or not self._loaded_name:
+            return []
+        return diff_changes(self._baseline, self._collect(), self._SAVE_LABELS)
+
+    def is_dirty(self) -> bool:
+        """有没有未保存的修改（主窗在退出 / 切页前调它）"""
+        return bool(self._diff_pairs())
+
+    def unsaved_changes(self) -> list:
+        """未保存的改动 [(字段名, 旧值, 新值), ...] —— 拦截框直接拿它渲染"""
+        return self._diff_pairs()
+
+    def unsaved_items(self) -> list:
+        return [str(p[0]) for p in self.unsaved_changes()]
+
+    def _mark_saved(self) -> None:
+        """底栏给个即时反馈（与系统设置页同款式）"""
+        import datetime as _dt
+        self._dirty_state = False
+        self._dirty_text = ""
+        self.lb_dirty.setText("已保存 · %s" % _dt.datetime.now().strftime("%H:%M:%S"))
+
+    def _refresh_dirty(self) -> None:
+        """重算脏状态并刷新底栏灰字（DirtyWatcher 防抖后调）"""
+        if getattr(self, "_err_widgets", None) and self._collect() != getattr(
+                self, "_err_snapshot", None):
+            self._clear_error_flags()
+        try:
+            n = len(self._diff_pairs())
+        except Exception:                   # noqa: BLE001 - 底栏提示不许影响操作
+            return
+        if n:
+            txt = T("●") + " %d " % n + T("项修改未保存")
+            if self.lb_dirty.text() != txt:
+                self.lb_dirty.setText(txt)
+            self._dirty_text = txt
+            self._dirty_state = True
+        elif self._dirty_state and self.lb_dirty.text() == self._dirty_text:
+            self.lb_dirty.setText("")
+            self._dirty_state = False
+        else:
+            self._dirty_state = False
+
+    def _touch_dirty(self) -> None:
+        watcher = getattr(self, "_dirty_watch", None)
+        if watcher is not None:
+            watcher.poke()
+
+    def revert_pending(self) -> None:
+        """「放弃修改」= 回滚到 profile.json 里的当前值（不是内存里改过的值）"""
+        name = self._loaded_name or self._current_name()
+        self._fill_form(profiles.load_profile(name) if name else None)
+        self._refresh_dirty()
+
+    def _confirm_switch_away(self) -> bool:
+        """切换模式前拦一次（规格 10）：返回 True = 可以重填"""
+        from app.ui.changes_dialog import ask_changes
+        act = ask_changes(self, T("有未保存的修改"), self.unsaved_changes(),
+                          T("确认保存"))
+        if act == "save":
+            state, _why = self.save_pending()
+            return state == "saved"
+        return act == "discard"
+
+    def _flag_error(self, widget, why: str) -> None:
+        """保存失败 → 把出错的控件标红并说明原因（规格：绝不静默退出）"""
+        try:
+            widget.setStyleSheet("border:1px solid #e8635a; border-radius:4px;")
+            widget.setToolTip(str(why))
+            widget.setFocus()
+            self._err_widgets.append(widget)
+            self._err_snapshot = self._collect()
+        except Exception:                   # noqa: BLE001 - 标红失败不能反过来阻断流程
+            pass
+
+    def _clear_error_flags(self) -> None:
+        for w in getattr(self, "_err_widgets", []):
+            try:
+                w.setStyleSheet("")
+                w.setToolTip("")
+            except Exception:               # noqa: BLE001
+                pass
+        self._err_widgets = []
+
+    def save_pending(self) -> tuple:
+        """静默保存当前未保存项 → (状态, 说明)，状态 ∈ saved / cancel / fail
+
+        落盘走 profiles.save_profile（与 _save 同口径）；不弹「已保存」信息框，
+        失败改为标红字段 + 返回原因，由主窗决定停在哪一页。
+        """
+        p = self._profile_for_save()
+        if p is None:
+            return ("fail", "还没有选中启动模式")
+        self._clear_error_flags()
+        data = self._collect()
+        port = int(data["port"])
+        if not 1024 <= port <= 65535:
+            why = "端口必须在 1024~65535 之间"
+            self._flag_error(self.sp_port, why)
+            return ("fail", why)
+        p.update(data)
+        try:
+            profiles.save_profile(p)
+        except Exception as e:              # noqa: BLE001 - 写盘失败要说得清
+            why = "保存失败：%s" % e
+            self._flag_error(self.sp_port, why)
+            return ("fail", why)
+        self._baseline = dict(data)
+        self._loaded_name = str(p.get("name") or self._loaded_name)
+        self._mark_saved()
+        self._log(f"[启动模式] 已保存「{p['name']}」")
+        self.refresh()
+        return ("saved", "")
 
     def _save(self):
         p = self._current_profile()
@@ -829,6 +1028,10 @@ class ProfilesPage(QWidget):
         p["models_dir"] = self.ed_models.text().strip()
         p["notes"] = self.ed_notes.toPlainText()
         profiles.save_profile(p)
+        # 保存成功 → 基线跟上（底栏不再是脏提示）
+        self._baseline = self._collect()
+        self._loaded_name = str(p.get("name") or "")
+        self._mark_saved()
         self._log(f"[启动模式] 已保存「{p['name']}」")
         self.refresh()
 

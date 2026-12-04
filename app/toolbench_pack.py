@@ -76,6 +76,11 @@ from app import cbench_identity as identity
 from app import cbench_sig as sigmod
 from app import toolbench_origin as origin
 from app import toolbench_registry as reg
+# 2026-12 客户反馈：英文界面下导入工作台包失败的弹窗还是中文。根因是这个模块
+# 从来没 import 过 i18n —— 异常文案在 raise 的地方就是中文字面量，UI 层拿到
+# 的 `str(e)` 已经没有"原文 key"可查了（带变量的句子在 UI 层 `T(str(e))` 永远
+# 查不到表）。所以**在 raise / return msg 的地方翻**，UI 层保持 `str(e)` 直传。
+from app.i18n import T
 
 EXT = ".workbench"
 # 0.8.47 用过的后缀：只在**读取/识别**侧兼容（老包要能导入），导出不再产出。
@@ -130,7 +135,7 @@ def _aes():
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         return AESGCM
     except Exception as e:          # noqa: BLE001
-        raise RuntimeError("缺少加密组件（cryptography），无法读写 .workbench 包") from e
+        raise RuntimeError(T("缺少加密组件（cryptography），无法读写 .workbench 包")) from e
 
 
 # ---------------------------------------------------------------- 导出
@@ -250,9 +255,9 @@ def _scan_names(names: list) -> tuple:
         # 文案三件事：讲事实（几份）、给结论（拒绝）、**给出路**（0.8.47 那批包真的
         # 存在，不是用户做错了什么）。不写「攻击」「篡改」「被构造过」—— 我们没法
         # 区分「旧 bug 产物」和「人为构造」，那就都别指控，只说"哪一份有效无法确定"。
-        return False, ("包内有 %d 份 pack.json（顶层只能有一份），无法确定哪一份"
-                       "有效，已拒绝导入。如果是 0.8.47 及更早版本导出的包，"
-                       "请让作者用新版重新导出。" % meta_count), sorted(set(bad))
+        return False, (T("包内有 %d 份 pack.json（顶层只能有一份），无法确定哪一份"
+                         "有效，已拒绝导入。如果是 0.8.47 及更早版本导出的包，"
+                         "请让作者用新版重新导出。") % meta_count), sorted(set(bad))
     if not bad:
         return True, "", []
     # 文案按人能读懂的说法组织：用户看得懂"两个名字会被当成同一个文件"。
@@ -260,18 +265,18 @@ def _scan_names(names: list) -> tuple:
     if conflicts:
         a, b = conflicts[0]
         # 用「」把名字括起来：`app.py ` 的尾空格在提示里本来是看不见的。
-        parts.append("「%s」与「%s」会被当成同一个文件" % (a, b))
+        parts.append(T("「%s」与「%s」会被当成同一个文件") % (a, b))
     if illegal:
-        parts.append("条目名含非法字符（「%s」）" % illegal[0])
+        parts.append(T("条目名含非法字符（「%s」）") % illegal[0])
     if unsafe:
-        parts.append("条目名越出了包的范围（「%s」）" % unsafe[0])
+        parts.append(T("条目名越出了包的范围（「%s」）") % unsafe[0])
     total = len(conflicts) + len(illegal) + len(unsafe)
     if total > 1:
-        parts.append("另有 %d 处异常" % (total - 1))
+        parts.append(T("另有 %d 处异常") % (total - 1))
     uniq = sorted(set(bad))
     # 同一条文案规矩：只说事实和后果，不指控来源（见上面 pack.json 那条的注释）。
-    return False, ("包内路径异常：%s —— 解包后会有文件写到同一个位置，"
-                   "已拒绝导入" % "；".join(parts)), uniq
+    return False, (T("包内路径异常：%s —— 解包后会有文件写到同一个位置，"
+                     "已拒绝导入") % "；".join(parts)), uniq
 
 
 def _is_pack_meta(rel: str) -> bool:
@@ -392,12 +397,12 @@ def export_bench(bench: dict, dest: str, author: str = "",
     bid = str((bench or {}).get("id") or "")
     src_dir = reg.resolve_dir(bid)
     if not src_dir or not os.path.isdir(src_dir):
-        return {"ok": False, "msg": "工具台目录不存在", "path": "", "bytes": 0,
+        return {"ok": False, "msg": T("工具台目录不存在"), "path": "", "bytes": 0,
                 "files": 0, "warn": ""}
     # 导出前再校验一次三件套（目录被人手改坏时别把坏的打出去）
     ok, why = reg.validate_dir(src_dir)
     if not ok:
-        return {"ok": False, "msg": "工具台目录不完整：%s" % why,
+        return {"ok": False, "msg": T("工具台目录不完整：%s") % why,
                 "path": "", "bytes": 0, "files": 0, "warn": ""}
     files = _collect(src_dir)
 
@@ -420,7 +425,7 @@ def export_bench(bench: dict, dest: str, author: str = "",
     # 谁都能绕过（2026-12 QA 指出）。所以这里忽略入参，强制按 locked 导出。
     elif prev_mode == MODE_LOCKED and mode != MODE_LOCKED:
         mode = MODE_LOCKED
-        warn = "原包为锁死模式，不能导出为允许衍生"
+        warn = T("原包为锁死模式，不能导出为允许衍生")
     try:
         ver = int(version) if version not in (None, "") else _next_version(prov_in)
     except (TypeError, ValueError):
@@ -461,7 +466,7 @@ def export_bench(bench: dict, dest: str, author: str = "",
         # 都变了，留下它只会让新包一导入就被判成 "bad"（内容与签名不符）。
         manifest["provenance"] = []
         if prov_in:
-            label = "未填写作者名，本次导出不含签名（来源链已断开）"
+            label = T("未填写作者名，本次导出不含签名（来源链已断开）")
             warn = (warn + " · " + label) if warn else label
 
     buf = io.BytesIO()
@@ -490,7 +495,7 @@ def export_bench(bench: dict, dest: str, author: str = "",
             for rel, full in entries:
                 zf.write(full, rel)
     except Exception as e:              # noqa: BLE001
-        return {"ok": False, "msg": "打包失败：%s" % e, "path": "", "bytes": 0,
+        return {"ok": False, "msg": T("打包失败：%s") % e, "path": "", "bytes": 0,
                 "files": 0, "warn": warn}
 
     plain = buf.getvalue()
@@ -520,9 +525,9 @@ def export_bench(bench: dict, dest: str, author: str = "",
             f.write(data)
         os.replace(tmp, dest)
     except OSError as e:
-        return {"ok": False, "msg": "写文件失败：%s" % e, "path": "", "bytes": 0,
+        return {"ok": False, "msg": T("写文件失败：%s") % e, "path": "", "bytes": 0,
                 "files": 0, "warn": warn}
-    return {"ok": True, "msg": "已导出", "path": dest, "bytes": len(data),
+    return {"ok": True, "msg": T("已导出"), "path": dest, "bytes": len(data),
             "files": len(set(files)), "manifest": manifest, "warn": warn}
 
 
@@ -530,6 +535,12 @@ def export_bench(bench: dict, dest: str, author: str = "",
 
 class PackError(ValueError):
     """包不合法（魔数/版本/认证/内容）—— 消息可直接给用户看"""
+
+
+# `commit()` 判断「这句文案里是不是已经说过"拒绝导入"了」用的标记词。
+# **两种语言都要认**：英文界面下 `verify_msg` 已经是被翻译过的英文，
+# 只查中文会让英文句子尾巴上多粘一句中文「，已拒绝导入」。
+_REFUSE_MARKS = ("拒绝导入", "refused")
 
 
 def _check_content(zip_bytes: bytes, manifest: dict) -> tuple:
@@ -587,14 +598,14 @@ def read_manifest(src: str) -> tuple:
         with open(src, "rb") as f:
             data = f.read()
     except OSError as e:
-        raise PackError("打不开文件：%s" % e)
+        raise PackError(T("打不开文件：%s") % e)
     if len(data) < len(MAGIC) + 1 + NONCE_LEN + 16:
-        raise PackError("文件太小，不像是工作台包")
+        raise PackError(T("文件太小，不像是工作台包"))
     if not data.startswith(MAGIC):
-        raise PackError("不是 ComfyHub 工作台包（扩展名对不上内容）")
+        raise PackError(T("不是 ComfyHub 工作台包（扩展名对不上内容）"))
     ver = data[len(MAGIC)]
     if ver != FORMAT_VER:
-        raise PackError("包格式版本 %d 不被当前版本支持" % ver)
+        raise PackError(T("包格式版本 %d 不被当前版本支持") % ver)
     head = len(MAGIC) + 1
     nonce = data[head:head + NONCE_LEN]
     blob = data[head + NONCE_LEN:]
@@ -602,7 +613,7 @@ def read_manifest(src: str) -> tuple:
     try:
         plain = AESGCM(_key()).decrypt(nonce, blob, MAGIC + bytes([ver]))
     except Exception as e:              # noqa: BLE001
-        raise PackError("包内容校验失败（文件被改动过或已损坏）") from e
+        raise PackError(T("包内容校验失败（文件被改动过或已损坏）")) from e
     # 条目名检查的结论（失败会抛异常，走不到后面；这里给个安全初值）
     n_ok, n_msg, n_bad = True, "", []
     try:
@@ -627,7 +638,7 @@ def read_manifest(src: str) -> tuple:
             # 注意必须按 ZipInfo 读，不能按名字读：同名时 zf.read(名字) 永远给最后一条。
             infos = [zi for zi in zf.infolist() if _is_pack_meta(zi.filename)]
             if not infos:
-                raise PackError("包里缺少 pack.json")
+                raise PackError(T("包里缺少 pack.json"))
             # 多份的判定在 `_scan_names` 里（按**条数**判，内容相同也拒），
             # 走到这里说明结论已经注定是 bad，只需要挑一份"稳定可复现"的
             # 读出来拼文案。优先取字面最正的 `pack.json`，其次名字最短的。
@@ -638,9 +649,9 @@ def read_manifest(src: str) -> tuple:
     except PackError:
         raise
     except Exception as e:              # noqa: BLE001
-        raise PackError("包内容不是合法的 zip：%s" % e) from e
+        raise PackError(T("包内容不是合法的 zip：%s") % e) from e
     if not isinstance(manifest, dict):
-        raise PackError("pack.json 结构异常")
+        raise PackError(T("pack.json 结构异常"))
     # 验签结论附在返回值里。**不写进包、不参与签名**：它是本地现算的结论，
     # 写进包里只会让「同一份 manifest 在不同机器有不同的 canonical 字节」。
     state, vmsg = sigmod.verify_manifest(manifest)
@@ -658,7 +669,7 @@ def read_manifest(src: str) -> tuple:
             # 签名 ok 但内容对不上，只可能是「签名是真的、文件被换了」——正是最该
             # 报出来的组合，必须把结论升级成 bad（UI 的三色标识会跟着变）。
             state = "bad"
-            vmsg = ("包内有 %d 个文件与签名清单不符（%s），可能已被替换"
+            vmsg = (T("包内有 %d 个文件与签名清单不符（%s），可能已被替换")
                     % (len(c_bad), "、".join(c_bad[:3])))
     manifest["verify"] = {"state": state, "msg": vmsg,
                           "content_ok": c_ok, "bad_files": c_bad}
@@ -765,7 +776,7 @@ class PendingPack:
             with zipfile.ZipFile(io.BytesIO(self._zip)) as zf:
                 for n in zf.namelist():
                     if reg._unsafe_zip_name(n):        # 复用注册表的 zip-slip 判定
-                        raise PackError("包内路径非法")
+                        raise PackError(T("包内路径非法"))
                 # 逐个解，**跳过随包携带的 pack.json**：它是这个包的 manifest，
                 # 不是工作台的内容。用 extractall 会把它落到工具台目录里，
                 # 下一手再导出时被 _collect 当成普通文件写回 zip，ZipFile 读到
@@ -788,7 +799,7 @@ class PendingPack:
             raise
         except Exception as e:          # noqa: BLE001
             self.discard()
-            raise PackError("解包失败：%s" % e) from e
+            raise PackError(T("解包失败：%s") % e) from e
 
     # ---- 预览信息（导入确认框用）----
     def preview(self) -> dict:
@@ -838,10 +849,10 @@ class PendingPack:
             msg = self.verify_msg
             self.discard()
             if not msg:
-                msg = ("包内有 %d 个文件与签名清单不符（%s），已拒绝导入"
+                msg = (T("包内有 %d 个文件与签名清单不符（%s），已拒绝导入")
                        % (len(bad), "、".join(bad[:3]) or "?"))
-            elif "拒绝导入" not in msg:
-                msg = msg + "，已拒绝导入"
+            elif not any(mark in msg for mark in _REFUSE_MARKS):
+                msg = msg + T("，已拒绝导入")
             raise PackError(msg)
         # 第二道兜底：对**磁盘上真正落下的字节**再算一遍哈希。
         # 这是整条链上**唯一不依赖实现细节的判据** —— 第一道（_scan_names）
@@ -858,12 +869,12 @@ class PendingPack:
             if not disk_ok:
                 self.discard()
                 raise PackError(
-                    "包内 %d 个文件与签名清单不符（%s），已拒绝导入"
+                    T("包内 %d 个文件与签名清单不符（%s），已拒绝导入")
                     % (len(disk_bad), "、".join(disk_bad[:3]) or "?"))
         ok, why = reg.validate_dir(self.dir)
         if not ok:
             self.discard()
-            raise PackError("包内工具台不完整：%s" % why)
+            raise PackError(T("包内工具台不完整：%s") % why)
         bid = reg._new_id()
         dest = os.path.join(reg.root(), bid)
         os.makedirs(reg.root(), exist_ok=True)
@@ -871,7 +882,7 @@ class PendingPack:
         try:
             shutil.move(self.dir, dest)
         except Exception as e:          # noqa: BLE001
-            raise PackError("写入工具台目录失败：%s" % e) from e
+            raise PackError(T("写入工具台目录失败：%s") % e) from e
         finally:
             self._cleanup_tmp()
 

@@ -23,6 +23,7 @@ from app.bootstrap import PYPI_MIRRORS
 from app.i18n import T
 from app.ui.ai_profile_list import AiProfileList
 from app.ui.toast import show_toast
+from app.ui.dirty_watch import DirtyWatcher
 from app.workers import CleanupStatsWorker, CleanupWorker, swap_worker
 
 
@@ -358,6 +359,13 @@ class SettingsPage(QWidget):
         # 这里记一份「控件刚建好时的状态」当基线：老配置缺这个键、或存的是空值时，
         # 就用它来比较 —— 用户没动过自然就没有差异。
         self._baseline = self._collect_settings()
+        # ---- 未保存拦截（2026-12 客户反馈：改了设置没点保存就关窗，改动没了）----
+        # 保留手动保存，只补「脏提示 + 离开时拦截」。底栏 lb_saved 复用成脏提示位：
+        # 有未保存项 → 「● N 项修改未保存」；保存成功 → 「已保存 · HH:MM:SS」。
+        self._dirty_state = False       # 上一次算出来的脏/不脏（用来判断要不要改底栏）
+        self._dirty_text = ""           # 上一次写进去的脏提示原文（避免覆盖「已保存」）
+        self._err_widgets = []          # 保存失败被标红的控件（下次改动时清掉红框）
+        self._dirty_watch = DirtyWatcher(self, self._refresh_dirty)
 
     def _collect_settings(self, hf_endpoint: str | None = None,
                           tools_dir: str | None = None) -> dict:
@@ -591,6 +599,10 @@ class SettingsPage(QWidget):
         self.cb_close.addItem("最小化到托盘", "minimize")
         idx_close = self.cb_close.findData(str(st.get("close_behavior", "ask")))
         self.cb_close.setCurrentIndex(idx_close if idx_close >= 0 else 0)
+        # 2026-12 未保存拦截：用户亲手改这个下拉 = 撤销「记住我的选择」的固化，
+        # 退出时恢复未保存检查（否则「记住 → 不弹」会一直赖着，改回来也没用）。
+        # 标记不进 _collect_settings，不会在保存确认框里多出一条。
+        self.cb_close.currentIndexChanged.connect(self._on_close_behavior_changed)
         f2.addRow("关闭主窗口时:", self.cb_close)
         tip_close = QLabel("「每次询问」下首次点关闭按钮会弹窗选择，"
                            "勾选『记住我的选择』后不再询问（随时可在此改回）")
@@ -747,6 +759,8 @@ class SettingsPage(QWidget):
         from app.ui.pages.local_llm_card import LocalLlmCard
         self.card_local = LocalLlmCard(self.cfg)
         self.card_local.sig_apply.connect(self._apply_local_provider)
+        # 清单异步更新 → 基线跟着走（否则假报「本地模型」未保存）
+        self.card_local.sig_catalog.connect(self._resync_local_baseline)
         root.addWidget(self.card_local)
 
         # 保存按钮不再放在滚动内容里（2026-11-06 用户要求）：
@@ -1346,7 +1360,6 @@ class SettingsPage(QWidget):
         # 换了新图，旧的位置/缩放作废 → 重置后直接弹调整窗让用户摆位
         self._bg_zoom, self._bg_off_x, self._bg_off_y = 1.0, 0.0, 0.0
         self._adjust_bg(first=True)
-
     def _adjust_bg(self, first=False):
         """弹出背景图调整窗（拖动/滚轮缩放），确认后记住位置参数。"""
         if not (self._bg_value and os.path.isfile(self._bg_value)):
@@ -1356,11 +1369,13 @@ class SettingsPage(QWidget):
                              self._bg_off_x, self._bg_off_y, self)
         if dlg.exec() == QDialog.Accepted:
             self._bg_zoom, self._bg_off_x, self._bg_off_y = dlg.values()
+            self._touch_dirty()        # 缩放/位置只在内存里，不招呼一声判不出脏
 
     def _clear_bg(self):
         self._bg_value = ""
         self._bg_zoom, self._bg_off_x, self._bg_off_y = 1.0, 0.0, 0.0
         self._refresh_bg_label()
+        self._touch_dirty()
 
     # ------------------------------------------------------------ 显示同步
     def _restore_insecure_warn(self):
@@ -1378,6 +1393,19 @@ class SettingsPage(QWidget):
         self.lb_restore_warn.setText(
             f"已恢复 {n} 个实例的明文告警" if n
             else "所有实例都在提示明文告警，无需恢复")
+
+    def _on_close_behavior_changed(self, *_a):
+        """用户亲手改「关闭主窗口时」下拉 → 撤掉「记住我的选择」的固化
+
+        规格（2026-12）：勾过「记住」之后退出跳过未保存检查；用户后来又手动改过
+        这个下拉，就必须把检查恢复回来，否则「不再提醒」永远生效、改也没用。
+        close_remembered 不进 _collect_settings → 与保存确认框的 diff 无交集，
+        不会凭空多出一条「未保存项」。
+        """
+        st = self.cfg.setdefault("settings", {})
+        if st.get("close_remembered"):
+            st["close_remembered"] = False
+            save_config(self.cfg)       # 内部标记，立即落盘；不是表单字段
 
     def on_show(self):
         """每次切到本页时，把「外部可能被改过的设置」同步回控件。
@@ -1400,6 +1428,13 @@ class SettingsPage(QWidget):
                 self.ck_gpu_mon.setChecked(want)
         # 远程产物统计：走 5 分钟缓存，重复切页不会反复扫盘（PRD E1）
         self._refresh_remote_stats()
+        # 上面两个键是「外部可写」的：切页回来以配置为准（控件值已被覆盖），
+        # 基线也得跟着对齐 —— 否则「记住我的选择」写盘后本页会挂着一条假的未保存项
+        if isinstance(getattr(self, "_baseline", None), dict):
+            self._baseline["close_behavior"] = str(st.get("close_behavior", "ask"))
+            self._baseline["gpu_monitor_enabled"] = bool(
+                st.get("gpu_monitor_enabled", False))
+        self._refresh_dirty()
 
     # ---------------- AI 接口测试 ----------------
     # ---------- 版本更新（2026-11-04）----------
@@ -1483,6 +1518,8 @@ class SettingsPage(QWidget):
     def _ai_refresh(self):
         self.plist.set_data(self._profs, self._ai_active)
         self._refresh_ai_profile()
+        # 模型列表只在内存里变（不点保存就丢）→ 手动招呼脏检查
+        self._touch_dirty()
 
     def _ai_upsert(self, prof: dict) -> dict:
         """就地更新内存里的列表（不写盘，等点保存）"""
@@ -1697,6 +1734,13 @@ class SettingsPage(QWidget):
         dlg.exec()
 
     # 保存前改动确认用的字段名（2026-11-06）
+    # AI 配置库（ai_profiles）的镜像键：这 6 个值都是「当前生效那条」的派生物
+    # （`_collect_settings` 末尾 `_aip.apply_active(out, ai_active)` 回填的）。
+    # 同一份数据在改动清单里会各占一行 —— 客户口径是「配置库整份算 1 项」，
+    # 所以「未保存提示」这条路把它们合并掉（`_dirty_pairs(merge_ai=True)`）。
+    _AI_MIRROR_KEYS = ("ai_provider", "ai_base_url", "ai_api_key",
+                       "ai_model", "ai_think", "ai_max_tokens")
+
     _SAVE_LABELS = {
         "mirror": "PyPI 镜像", "gh_proxy": "GitHub 代理", "git_proxy": "Git Clone 代理",
         "hf_endpoint": "模型镜像端点",
@@ -1719,8 +1763,328 @@ class SettingsPage(QWidget):
         "remote_cleanup_max_gb": "远程产物上限(GB)",
     }
 
+    # ---------------- 未保存拦截接口（2026-12 客户反馈） ----------------
+    # 三页统一接口（主窗只调这几个）：
+    #   is_dirty() / unsaved_items() / unsaved_changes()  —— 判脏与列清单
+    #   save_pending()                                    —— 拦截框里点「确认保存」时落盘
+    #   revert_pending()                                  —— 点「放弃修改」时回滚控件
+    # 各页自己决定怎么判脏、怎么落盘（本页走 save_config，启动模式页走 profile.json）。
+    def _diff_base(self, pending: dict) -> dict:
+        """diff 的「旧值」侧 = 老配置 + 控件初始基线（2026-11-22 客户反馈）
+
+        首次安装的 config.json 里没有这些键，直接拿它比会凭空冒出十几条"改动"
+        （客户反馈：点一次保存弹「本次将保存 14 处改动」）。老配置有真值时它就是
+        基线；老配置缺键或存空值时用基线兜底。`_save` 与脏提示共用这一份，
+        保证「底栏说有 N 项」和确认框里列的是同一批。
+        """
+        from app import ai_providers as _prov
+        old = dict(self.cfg.get("settings") or {})
+        # 老配置没有 ai_provider 键：按地址反查补一个再比对，否则「什么都没改」
+        # 也会被判成「AI 服务商：空 → deepseek」而弹确认框打扰用户
+        if "ai_provider" not in old:
+            old["ai_provider"] = _prov.match(old.get("ai_base_url", ""))
+        base = dict(old)
+        for key, val in (getattr(self, "_baseline", None) or {}).items():
+            if key in base and base[key] not in ("", None):
+                continue                       # 老配置有真值 → 它就是基线
+            if val in ("", None, 0, False):
+                # 基线也拿不到值（本地模型列表 / AI 候选是异步填的）→ 用当前值兜底，
+                # 否则会冒出「本地模型：(空) → qwen3-vl-2b」这种必然出现的假差异
+                base[key] = pending.get(key, val)
+            else:
+                base[key] = val
+        # ai_active 落盘是 ap_xxx 这种 id，直接摆进改动清单没人看得懂 →
+        # 展示时换成模型名（只改展示副本，落盘的还是 id）
+        base["ai_active"] = self._ai_name_of(base)
+        return base
+
+    def _diff_pairs(self, pending: dict | None = None) -> list:
+        """控件当前值 vs 旧值 → [(字段名, 旧值, 新值), ...]，只含真有差异的项"""
+        from app.ui.changes_dialog import diff_changes
+        if pending is None:
+            pending = self._collect_settings()
+        disp = dict(pending)
+        disp["ai_active"] = self._ai_name_of(pending)
+        return diff_changes(
+            self._diff_base(pending), disp, self._SAVE_LABELS,
+            # ai_profiles 里每条都带 API Key 明文，必须当密钥处理，
+            # 否则确认框会把整份列表（含 Key）打印在屏幕上
+            secret_keys=("ai_api_key", "ai_profiles"),
+            long_keys=("ai_persona",))
+
+    def _dirty_base(self, pending: dict) -> dict:
+        """判脏专用的「旧值」侧：纯用控件基线，不掺配置里的值（2026-12 未保存拦截）
+
+        与 _diff_base 的区别（别合并）：_diff_base 在「老配置有真值」时以配置为准
+        （保存确认框要跟真正落盘的内容对齐）；判脏必须只看「控件相对加载时变没变」——
+        配置里有些键是外部写入的（close_behavior 由关闭询问框写、gpu_monitor_enabled
+        由监控栏右键写），控件被 on_show 同步后如果还拿配置去比，就会挂着一条假的
+        「未保存」。异步填充的本地模型下拉另由 `_resync_local_baseline` 刷基线。
+        """
+        base = dict((getattr(self, "_baseline", None) or {}))
+        out = {}
+        for key, cur in pending.items():
+            out[key] = base.get(key, cur)       # 基线里没有的键 = 没改过
+        # 与 _diff_base 同样的展示口径（ai_active 落盘是 id，清单里要给人看的模型名）
+        out["ai_active"] = self._ai_name_of(out)
+        return out
+
+    def _resync_local_baseline(self, *_a) -> None:
+        """本地模型下拉是异步填的（git 清单拉回来会重建列表、选中项会变）
+
+        这不是用户改的，所以基线跟着控件走 —— 否则刚启动几秒就会挂着一条
+        「本地模型：(空) → qwen3-vl-2b」的假未保存。
+        """
+        if isinstance(getattr(self, "_baseline", None), dict):
+            try:
+                self._baseline["local_llm_model"] = (
+                    self.card_local.cb_model.currentData() or "")
+            except Exception:               # noqa: BLE001
+                pass
+        self._refresh_dirty()
+
+    def _dirty_pairs(self, merge_ai: bool = False) -> list:
+        """判脏用：控件当前值 vs 基线 → [(字段名, 旧, 新), ...]
+
+        merge_ai=True 只给「未保存提示」用：把 AI 配置库的 6 个镜像键并进去
+        （见 `_AI_MIRROR_KEYS` 的说明）。`is_dirty` 一律走全量，真假不受展示口径影响。
+        """
+        from app.ui.changes_dialog import diff_changes
+        pending = self._collect_settings()
+        disp = dict(pending)
+        disp["ai_active"] = self._ai_name_of(pending)
+        base = self._dirty_base(pending)
+        full = diff_changes(base, disp, self._SAVE_LABELS,
+                            secret_keys=("ai_api_key", "ai_profiles"),
+                            long_keys=("ai_persona",))
+        if not merge_ai or not full:
+            return full
+        # 6 个镜像键是「当前生效那条」的派生物：改一次模型名，同一份数据会占 3~6 行
+        # （QA 实测底栏 3 项 / 切一次模型 6 项，里面还有「API Key：已设置 → 已修改」）。
+        # 客户口径「ai_profiles 整份算 1 项」，所以提示这条路把它们合并掉；
+        # ai_active（用哪条）保留 —— 它表达的是「选择」，不是镜像值。
+        b2, d2 = self._mirror_dropped(base, disp)
+        merged = diff_changes(b2, d2, self._SAVE_LABELS,
+                              secret_keys=("ai_api_key", "ai_profiles"),
+                              long_keys=("ai_persona",))
+        return merged or full        # 兜底：绝不因过滤把「有改动」变成「没改动」
+
+    def _mirror_dropped(self, old: dict, new: dict) -> tuple:
+        """把 AI 配置库的 6 个镜像键从「旧值」和「新值」两侧一起去掉
+
+        为什么两边都要去掉：`diff_changes` 是按 key 逐项比的，只删一侧会把
+        「没这个键」当成一次改动，反倒多出一条假差异。
+        """
+        keys = set(self._AI_MIRROR_KEYS)
+        return ({k: v for k, v in (old or {}).items() if k not in keys},
+                {k: v for k, v in (new or {}).items() if k not in keys})
+
+    def is_dirty(self) -> bool:
+        """有没有未保存的修改（主窗在退出 / 切页前调它）"""
+        return bool(self._dirty_pairs())
+
+    def unsaved_changes(self) -> list:
+        """未保存的改动 [(字段名, 旧值, 新值), ...] —— 拦截框直接拿它渲染
+
+        merge_ai=True：AI 配置库只占 1 项（客户口径），不把 6 个镜像键各列一行。
+        `_save` 的保存确认框仍走全量 `_diff_pairs`（那里列全是对的）。
+        """
+        return self._dirty_pairs(merge_ai=True)
+
+    def unsaved_items(self) -> list:
+        """未保存项的中文清单（复用 _SAVE_LABELS 的字段名给人看）"""
+        return [str(p[0]) for p in self.unsaved_changes()]
+
+    def _refresh_dirty(self) -> None:
+        """重算脏状态并刷新底栏灰字（DirtyWatcher 防抖后调）"""
+        # 用户真动过了才清掉上次的红框：标红后若马上清掉，用户根本看不到哪里错了
+        if getattr(self, "_err_widgets", None) and self._collect_settings() != getattr(
+                self, "_err_snapshot", None):
+            self._clear_error_flags()
+        try:
+            # merge_ai=True：底栏的数字与「未保存提示」框里的行数必须一致
+            # （AI 配置库只算 1 项；否则会「底栏说 6 项、框里列 1 条」）
+            n = len(self._dirty_pairs(merge_ai=True))
+        except Exception:                   # noqa: BLE001 - 底栏提示不许影响操作
+            return
+        if n:
+            txt = T("●") + " %d " % n + T("项修改未保存")
+            if self.lb_saved.text() != txt:
+                self.lb_saved.setText(txt)
+            self._dirty_text = txt
+            self._dirty_state = True
+        else:
+            # 只在「上一条确实是脏提示」时清空 —— 否则会把「已保存 · 12:00:00」
+            # 或「没有改动，无需保存」擦掉
+            if self._dirty_state and self.lb_saved.text() == self._dirty_text:
+                self.lb_saved.setText("")
+            self._dirty_state = False
+
+    def _touch_dirty(self) -> None:
+        """信号打不到的地方（AI 模型列表 / 背景图参数只在内存里变）手动招呼一声"""
+        watcher = getattr(self, "_dirty_watch", None)
+        if watcher is not None:             # _build 期间可能还没建好
+            watcher.poke()
+
+    def revert_pending(self) -> None:
+        """「放弃修改」= 把控件回滚到 cfg["settings"] 的当前值
+
+        为什么回滚到 cfg 而不是 `_baseline`：基线只是「第一次画出来的样子」，
+        用户可能在这之后又保存过一次（cfg 变了、基线没跟着变）。放弃修改的正确
+        语义是「丢弃未保存的编辑」= 回到上次保存下来的样子。
+        内存态也要一起回滚（`_profs`、背景图 4 个参数只在内存里，漏了就等于没放弃）。
+        """
+        from app import mirror as _mirror
+        st = self.cfg.get("settings") or {}
+
+        def _set_combo(box, value) -> None:
+            """按 data 找，找不到再按文本找（老配置里的显示名不一定还是 data）"""
+            idx = box.findData(value)
+            box.setCurrentIndex(idx if idx >= 0 else max(0, box.findText(str(value))))
+
+        self.cb_mirror.setCurrentText(str(st.get("mirror", "阿里云")))
+        self.ed_ghproxy.setText(str(st.get("gh_proxy", "") or ""))
+        self.ed_gitproxy.setText(str(st.get("git_proxy", "") or ""))
+        self.ed_hf.setText(str(st.get(_mirror.SETTINGS_KEY, "") or ""))
+        self.ed_tools.setText(str(st.get("tools_dir", "") or ""))
+        _set_combo(self.cb_close, str(st.get("close_behavior", "ask")))
+        self.ck_gpu_mon.setChecked(bool(st.get("gpu_monitor_enabled", False)))
+        self.ck_ai.setChecked(bool(st.get("ai_enabled")))
+        # AI 模型配置库：列表 + 当前生效那条（都只在内存里）
+        self._profs = [dict(p) for p in (st.get("ai_profiles") or [])]
+        self._ai_active = str(st.get("ai_active") or "")
+        _set_combo(self.cb_ai_ctx, int(st.get("ai_ctx_msgs", 12) or 12))
+        _set_combo(self.cb_ai_compress, str(st.get("ai_compress", "mid") or "mid"))
+        self.ed_ai_persona.setPlainText(str(st.get("ai_persona") or ""))
+        self.ck_ai_direct.setChecked(bool(st.get("ai_direct")))
+        try:                            # 本地模型下拉是异步填的，取不到就算了
+            _set_combo(self.card_local.cb_model, str(st.get("local_llm_model") or ""))
+        except Exception:               # noqa: BLE001
+            pass
+        _set_combo(self.cb_theme, str(st.get("theme", "dark")))
+        # 背景图：路径 + 缩放/横向/纵向（4 个键，值只在内存里）
+        self._bg_value = str(st.get("bg_image", "") or "")
+        try:
+            self._bg_zoom = max(1.0, min(4.0, float(st.get("bg_zoom", 1.0) or 1.0)))
+            self._bg_off_x = max(-0.5, min(0.5, float(st.get("bg_off_x", 0.0) or 0.0)))
+            self._bg_off_y = max(-0.5, min(0.5, float(st.get("bg_off_y", 0.0) or 0.0)))
+        except (TypeError, ValueError):
+            self._bg_zoom, self._bg_off_x, self._bg_off_y = 1.0, 0.0, 0.0
+        self.sl_alpha.setValue(int(st.get("bg_opacity", self.sl_alpha.value())))
+        self.sl_blur.setValue(int(st.get("bg_blur", self.sl_blur.value())))
+        _set_combo(self.cb_lang, str(st.get("lang", "zh")))
+        # 远程产物清理（2026-12-01，0.8.40 T07）
+        self.ck_rc_auto.setChecked(bool(st.get("remote_cleanup_enabled")))
+        if str(st.get("remote_cleanup_policy") or "days") == "size":
+            self.rb_rc_size.setChecked(True)
+        else:
+            self.rb_rc_days.setChecked(True)
+        self.sp_rc_days.setValue(
+            int(st.get("remote_cleanup_days", self.sp_rc_days.value())))
+        self.sp_rc_gb.setValue(
+            int(st.get("remote_cleanup_max_gb", self.sp_rc_gb.value())))
+        # 界面跟随（背景图文件名 / 自定义两行 / 镜像端点提示）
+        for fn in ("_refresh_bg_label", "_sync_custom_visible", "_refresh_hf_label"):
+            try:
+                getattr(self, fn)()
+            except Exception:           # noqa: BLE001
+                pass
+        self._ai_refresh()
+        self._clear_error_flags()
+        # 回滚完重算基线：脏状态必须清零，底栏不能还挂着「N 项未保存」
+        self._baseline = self._collect_settings()
+        self._dirty_state = False
+        self._dirty_text = ""
+        self.lb_saved.setText("")
+        self._refresh_dirty()
+
+    def save_pending(self) -> tuple:
+        """静默保存当前未保存项 → (状态, 说明)，状态 ∈ saved / cancel / fail
+
+        与 _save 的区别（不合并：_save 是用户点「保存设置」的完整流程，动它风险大）：
+          · 不弹「没有改动」「已保存」这类信息框 —— 主窗随后就要退出/切页了；
+          · 校验失败不弹警告框，改为标红字段 + 返回原因，由调用方决定停在哪一页；
+          · 保存列确认框（changes_dialog）保留：规格允许它当第二层弹框。
+
+        为什么要三态（2026-12 QA）：用户自己在第二层框点「取消」时，主窗不能报
+        「保存失败」——那不是失败，是他不想存了。`cancel` 由调用方当作「留在原地」。
+        """
+        from app.ui.changes_dialog import confirm_changes
+        from app import mirror as _mirror
+        self._clear_error_flags()
+        ok, norm, err = _mirror.validate(self.ed_hf.text())
+        if not ok:
+            self._flag_error(self.ed_hf, err)
+            self.lb_saved.setText(T("❌ 保存失败：") + str(err))
+            return ("fail", str(err))
+        # 等于默认就不落盘（同 _save 口径）
+        new_hf = "" if norm == _mirror.DEFAULT_ENDPOINT else norm
+        new_tools = self.ed_tools.text().strip().rstrip("\\/")
+        if new_tools and not os.path.isabs(new_tools):
+            why = "工具目录必须是绝对路径（如 F:\\ComfyHub_tools），或留空使用默认。"
+            self._flag_error(self.ed_tools, why)
+            self.lb_saved.setText(T("❌ 保存失败：") + why)
+            return ("fail", why)
+        pending = self._collect_settings(hf_endpoint=new_hf, tools_dir=new_tools)
+        changes = self._diff_pairs(pending)
+        if changes and not confirm_changes(self, T("系统设置"), changes,
+                                           T("保存并继续")):
+            return ("cancel", "已取消保存")
+        st = self.cfg["settings"]
+        old_lang = str(st.get("lang", "zh"))
+        old = dict(st)                      # 写盘失败要能整份回滚（见下）
+        st.update(pending)
+        try:
+            save_config(self.cfg)
+        except Exception as e:              # noqa: BLE001 - 写盘失败不许静默退出
+            # 磁盘没写成功 → 内存也回滚：否则用户改对重试时，落盘的是这一轮的
+            # 半成品（st 已经被 update 过了，而磁盘还是旧内容）。
+            # st 是 cfg["settings"] 的**同一个对象**，必须原地 clear+update，
+            # 不能 `self.cfg["settings"] = old`（那样别处持有的引用会指向旧字典）。
+            st.clear()
+            st.update(old)
+            why = "写入配置失败：%s" % str(e)
+            self._refresh_dirty()           # 改动还在 → 底栏继续挂着「N 项未保存」
+            # 顺序不能反：_refresh_dirty 会把底栏刷成「● N 项修改未保存」，
+            # 之后再写失败原因才留得住（用户更该看到「为什么没存上」）
+            self.lb_saved.setText(T("❌ 保存失败：") + why)
+            return ("fail", why)
+        _mirror.set_endpoint(new_hf)        # 立即生效，不必重启
+        self.sig_saved.emit()               # 主窗据此重设 QSS + 背景层
+        self._baseline = self._collect_settings()
+        self._dirty_state = False
+        self._dirty_text = ""
+        import datetime as _dt
+        self.lb_saved.setText("已保存 · %s" % (_dt.datetime.now().strftime("%H:%M:%S")))
+        if str(st.get("lang", "zh")) != old_lang:
+            # 与 _save 同口径：语言保存后立即生效（这里不弹说明框，避免多层弹框）
+            from app import i18n as _i18n
+            _i18n.apply_language(self.window(), st["lang"])
+        return ("saved", "")
+
+    def _flag_error(self, widget, why: str) -> None:
+        """保存失败 → 把出错的控件标红并说明原因（规格：绝不静默退出）"""
+        try:
+            widget.setStyleSheet("border:1px solid #e8635a; border-radius:4px;")
+            widget.setToolTip(str(why))
+            widget.setFocus()
+            self._err_widgets.append(widget)
+            self._err_snapshot = self._collect_settings()
+        except Exception:                   # noqa: BLE001 - 标红失败不能反过来阻断流程
+            pass
+
+    def _clear_error_flags(self) -> None:
+        """清掉上一次保存失败留下的红框/提示"""
+        for w in getattr(self, "_err_widgets", []):
+            try:
+                w.setStyleSheet("")
+                w.setToolTip("")
+            except Exception:               # noqa: BLE001
+                pass
+        self._err_widgets = []
+
     def _save(self):
-        from app.ui.changes_dialog import diff_changes, confirm_changes
+        from app.ui.changes_dialog import confirm_changes
         from app import mirror as _mirror
         # 模型镜像端点校验：留空 = 用默认；填了就必须是合法地址
         _hf_ok, _hf_norm, _hf_err = _mirror.validate(self.ed_hf.text())
@@ -1740,38 +2104,12 @@ class SettingsPage(QWidget):
             return
         old_tools = str(self.cfg["settings"].get("tools_dir", "")).strip()
         st = self.cfg["settings"]
-        old = dict(st)
-        from app import ai_providers as _prov
-        # 老配置没有 ai_provider 键：按地址反查补一个再比对，否则「什么都没改」
-        # 也会被判成「AI 服务商：空 → deepseek」而弹确认框打扰用户
-        if "ai_provider" not in old:
-            old["ai_provider"] = _prov.match(old.get("ai_base_url", ""))
+        old = dict(st)          # old_tools / old_lang 从这里取，口径不变
         # 先收集到 pending，确认后才真正写入 st —— 取消则一个字节都不动
         pending = self._collect_settings(hf_endpoint=new_hf, tools_dir=new_tools)
-        # 2026-11-22：diff 的基线 = 老配置 + 控件初始状态（老配置缺键/空值时才用基线）。
-        # 首次安装的 config.json 里没有这些键，直接拿它比会凭空冒出十几条"改动"
-        # （客户反馈：点一次保存弹「本次将保存 14 处修改」）。
-        _base = dict(old)
-        for _k, _v in (getattr(self, "_baseline", None) or {}).items():
-            if _k in _base and _base[_k] not in ("", None):
-                continue                       # 老配置有真值 → 它就是基线
-            if _v in ("", None, 0, False):
-                # 基线也拿不到值（本地模型列表 / AI 候选是异步填的）→ 用当前值兜底，
-                # 否则会冒出「本地模型：(空) → qwen3-vl-2b」这种必然出现的假差异
-                _base[_k] = pending.get(_k, _v)
-            else:
-                _base[_k] = _v
-        # ai_active 落盘是 ap_xxx 这种 id，直接摆进改动清单没人看得懂 →
-        # 展示时换成模型名（只改展示副本，落盘的还是 id）
-        _base = dict(_base)
-        _pending_disp = dict(pending)
-        _base["ai_active"] = self._ai_name_of(_base)
-        _pending_disp["ai_active"] = self._ai_name_of(pending)
-        changes = diff_changes(_base, _pending_disp, self._SAVE_LABELS,
-                               # ai_profiles 里每条都带 API Key 明文，必须当密钥处理，
-                               # 否则确认框会把整份列表（含 Key）打印在屏幕上
-                               secret_keys=("ai_api_key", "ai_profiles"),
-                               long_keys=("ai_persona",))
+        # 基线口径统一走 _diff_base / _diff_pairs（与底栏脏提示完全同口径，
+        # 免得「底栏说有 2 项」而确认框里列出 3 条）
+        changes = self._diff_pairs(pending)
         if not changes:
             self.lb_saved.setText("没有改动，无需保存")
             return
@@ -1791,6 +2129,10 @@ class SettingsPage(QWidget):
             self.lb_saved.setText(f"已保存 · {_dt.datetime.now():%H:%M:%S}")
         except Exception:
             pass
+        # 保存成功 → 基线跟上新值，否则底栏会一直挂着「● N 项修改未保存」
+        self._baseline = self._collect_settings()
+        self._dirty_state = False
+        self._dirty_text = ""
         # 变更提示：旧目录原样保留（不自动搬迁 GB 级工具链）
         if new_tools != old_tools and old_tools and os.path.isdir(old_tools):
             QMessageBox.information(

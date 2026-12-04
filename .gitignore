@@ -143,3 +143,9 @@ tools/.PKGINFO
 
 # 生成工具台改为「先选工作流」+ 模型缺失提示（2026-12-03）
 !tests/test_toolbench_wf.py
+
+# 全量回归驱动与日志（.artifacts 里只有结论文档入库，跑测产物不入库）
+.artifacts/run_all_tests.py
+.artifacts/regress_*.log
+.artifacts/regress_run.out
+.artifacts/regress_logs/

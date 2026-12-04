@@ -202,6 +202,8 @@ class MainWindow(QMainWindow):
         self._tunnel_worker = None
         self._insecure_shown = set()    # 本会话已提示过明文告警的实例 id（D3 只提示一次）
         self._quit_direct = False    # 托盘「退出」直通标志（防被关闭行为「最小化」分支截胡）
+        self._nav_row = 0            # 上一次停在哪一页（切页拦截要据此退回）
+        self._nav_guard_off = False  # 主窗自己跳页时关掉切页拦截（不然会自己拦自己）
         self._gpu_monitor = None     # 显卡监控栏（0.8.42 T02）：Tool 顶层窗，退出必须显式关
 
         central = _Backdrop()
@@ -934,6 +936,15 @@ class MainWindow(QMainWindow):
 
     # ---------- 导航 ----------
     def _on_nav(self, row):
+        prev = getattr(self, "_nav_row", row)
+        if row != prev and not self._nav_guard_off:
+            # 切页拦截（2026-12 客户反馈，规格 2）：只看「正在离开的那一页」——
+            # 别的页控件值不会因为切页被重填，拦了只是无意义骚扰。
+            act = self._resolve_unsaved("nav")
+            if act in ("cancel", "fail"):
+                self._select_nav_silently(prev)     # 退回原页，控件值一个字不动
+                return
+        self._nav_row = row
         self.stack.setCurrentIndex(row)
         self.title_bar.lb_page.setText(NAV_ITEMS[row][1])
         w = self.stack.currentWidget()
@@ -943,6 +954,143 @@ class MainWindow(QMainWindow):
         from app import i18n
         if i18n.get_lang() != "zh":
             i18n.apply_language(self, i18n.get_lang())
+
+    def _select_nav_silently(self, row: int):
+        """把导航栏退回原页（取消切页时用，不再走一次拦截逻辑）"""
+        if row is None or row < 0:
+            return
+        self._nav_guard_off = True
+        try:
+            self.nav.setCurrentRow(row)
+        finally:
+            self._nav_guard_off = False
+
+    # ---------- 未保存修改拦截（2026-12 客户反馈：改了设置没点保存就关窗，改动没了）----------
+    def _title_of_unsaved(self, widget) -> str:
+        if widget is getattr(self, "settings_page", None):
+            return "系统设置"
+        if widget is getattr(self, "comfyui_page", None):
+            return "ComfyUI"
+        return "启动模式"
+
+    def _visible_unsaved_widget(self):
+        """当前可见页里「会因重填丢改动」的那个控件（没实现三页接口就返回 None）"""
+        if not hasattr(self, "stack"):
+            return None
+        w = self.stack.currentWidget()
+        for attr in ("settings_page", "comfyui_page"):
+            if w is getattr(self, attr, None):
+                return w
+        if w is getattr(self, "workflow_page", None):
+            tabs = getattr(w, "tabs", None)
+            prof = getattr(w, "profiles", None)
+            # 只有停在「⚡ 启动模式」子页才拦：另一个子页不会重填它的表单
+            if tabs is not None and prof is not None and tabs.currentWidget() is prof:
+                return prof
+        return None
+
+    def _unsaved_pages(self, scope: str = "all") -> list:
+        """[(页面标题, 页面, 改动清单)] —— 只含有未保存修改的页
+
+        scope="nav"：只看当前可见页（切页只可能丢掉正在编辑的那一页）；
+        scope="all"：退出要全查 —— 有些改动不在自己页上（工作流页里嵌的
+        「启动模式」子页、设置页 AI 模型库被后台流程写入），漏查就是静默丢数据。
+        """
+        if scope == "nav":
+            one = self._visible_unsaved_widget()
+            cands = [one] if one is not None else []
+        else:
+            cands = [getattr(self, "settings_page", None),
+                     getattr(self, "comfyui_page", None),
+                     getattr(getattr(self, "workflow_page", None), "profiles", None)]
+        out = []
+        for w in cands:
+            if w is None or not hasattr(w, "is_dirty"):
+                continue
+            try:
+                if not w.is_dirty():
+                    continue
+                changes = list(w.unsaved_changes())
+            except Exception:                   # noqa: BLE001 - 判脏异常不该拦住退出
+                continue
+            if changes:
+                out.append((self._title_of_unsaved(w), w, changes))
+        return out
+
+    def _resolve_unsaved(self, scope: str = "all") -> str:
+        """未保存修改的统一处理 → none / save / discard / cancel / fail
+
+        复用现成的改动清单框（ask_changes）：第一层就是这个框，选「确认保存」后
+        页面自己可能再弹一次保存确认框；选保存或放弃都视为「已同意离开」，
+        调用方据此跳过关闭方式框，绝不出三层。
+
+        `cancel` 有两种来源，语义都是「留在原地」：第一层框点了取消；或者第一层
+        点了确认保存、但页面在第二层「保存确认框」里又点了取消（2026-12 QA：
+        那种情况原来被误报成「保存失败」）。`fail` 才是真的没存上。
+        """
+        from app.i18n import T
+        from app.ui.changes_dialog import ask_changes
+        pages = self._unsaved_pages(scope)
+        if not pages:
+            return "none"
+        multi = len(pages) > 1
+        rows = []
+        for title, _w, changes in pages:
+            for label, old, new in changes:
+                rows.append(((title + " · " + label) if multi else label, old, new))
+        # 主窗藏在托盘（隐藏）时挂在它上面的模态框可能不被带到前台 → 用无父窗口弹框
+        parent = self if self.isVisible() else None
+        act = ask_changes(parent, T("有未保存的修改"), rows, T("确认保存"))
+        if act == "cancel":
+            return "cancel"
+        if act == "discard":
+            for _t, w, _c in pages:
+                try:
+                    if hasattr(w, "revert_pending"):
+                        w.revert_pending()
+                except Exception:               # noqa: BLE001 - 回滚失败也让用户走
+                    pass
+            return "discard"
+        for title, w, _c in pages:
+            # 这里必须自己兜一层异常（2026-12 QA 抓到的 P1）：页面落盘走 save_config /
+            # save_profile，磁盘满、权限不足都会抛 OSError。异常一旦从这里逃出去，
+            # 就冲出 closeEvent / _on_nav —— Qt 打印一行后把它吞掉，`event.accept()`
+            # 保持默认真 → **窗口真的关了，改动丢了，用户零提示**。
+            # 所以：任何异常一律按「保存失败」处理，绝不放过。
+            try:
+                state, why = w.save_pending()
+            except Exception as e:          # noqa: BLE001 - 兜底，不许逃出 closeEvent
+                state, why = "fail", "保存时出错：%s" % e
+            if isinstance(state, bool):     # 兼容旧返回值（True/False）
+                state, why = ("saved" if state else "fail"), why
+            if state == "cancel":
+                # 用户自己在第二层「保存确认框」点了取消 —— 不是失败。
+                # 留在原地：不退出、不切页，也不在状态栏报错（他不想存而已）。
+                return "cancel"
+            if state == "fail":
+                # 保存失败 → 阻止退出/切页，切到那一页（字段已在页内标红并写明原因）
+                self._goto_unsaved_page(w)
+                self.statusBar().showMessage("%s 保存失败：%s" % (title, why), 12000)
+                return "fail"
+        return "save"
+
+    def _goto_unsaved_page(self, widget):
+        """切到出错的那一页（主窗自己的跳转，跳过切页拦截，不然会自己拦自己）"""
+        if widget is getattr(self, "settings_page", None):
+            row = NAV.SETTINGS
+        elif widget is getattr(self, "comfyui_page", None):
+            row = NAV.COMFYUI
+        else:
+            row = NAV.WORKFLOW
+            try:
+                self.workflow_page.tabs.setCurrentWidget(widget)
+            except Exception:                   # noqa: BLE001
+                pass
+        self._nav_guard_off = True
+        try:
+            self.goto(row)
+        finally:
+            self._nav_guard_off = False
 
     def goto(self, row):
         self.nav.setCurrentRow(row)
@@ -1535,19 +1683,37 @@ class MainWindow(QMainWindow):
         #   close    = 直接退出
         #   minimize = 最小化到托盘（直接 hide 收进托盘并提示，任务栏不留按钮）
         # 托盘「退出」置 _quit_direct 直通退出路径
-        behavior = str((self.cfg.get("settings") or {}).get("close_behavior") or "ask")
+        st = self.cfg.setdefault("settings", {})
+        behavior = str(st.get("close_behavior") or "ask")
+        # 最小化到托盘不拦（2026-12 客户定稿：只拦退出与切页）—— 窗口只是收起来，
+        # 控件值一个没丢，弹框只会烦人。这里必须排在未保存检查之前。
         if not self._quit_direct and behavior == "minimize":
             event.ignore()
             self._hide_to_tray()
             return
-        if not self._quit_direct and behavior != "close":
+        # 未保存拦截（客户反馈「改了设置没点保存就关窗，改动没了」）：
+        #   · 勾过「记住我的选择」→ 退出不再提醒；切页/页内重填拦截不受影响；
+        #   · 拦截框排在「关闭方式框」之前，且选了保存或放弃就跳过关闭方式框 ——
+        #     否则会变成「关闭方式框 → 未保存框 → 保存确认框」三层。
+        consented = False
+        if not bool(st.get("close_remembered")):
+            act = self._resolve_unsaved("all")
+            if act in ("cancel", "fail"):
+                event.ignore()       # 取消：留在窗口；保存失败：停在出错那页等用户改
+                return
+            consented = act in ("save", "discard")
+        if not self._quit_direct and behavior != "close" and not consented:
             from app.ui.close_dialog import CloseChoiceDialog
             dlg = CloseChoiceDialog(self)
             if dlg.exec() != QDialog.Accepted or not dlg.choice:
                 event.ignore()       # 取消/关掉弹窗：留在窗口
                 return
             if dlg.remembered():
-                self.cfg.setdefault("settings", {})["close_behavior"] = dlg.choice
+                st["close_behavior"] = dlg.choice
+                # close_behavior 只有 ask/close/minimize 三值，分不清「用户主动设成
+                # close」与「勾记住被固化」→ 单记一个标记；用户以后在设置页手动改
+                # 那个下拉时会清掉它，未保存提醒随之恢复（见 settings_page）。
+                st["close_remembered"] = True
                 save_config(self.cfg)
                 # 设置页下拉立即跟上（不然要切一次页才刷新，用户会以为没记住）
                 if hasattr(self, "settings_page"):

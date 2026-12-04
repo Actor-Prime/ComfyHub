@@ -30,6 +30,11 @@ import uuid
 import zipfile
 
 from app.paths import data_root
+# 2026-12 客户反馈：英文界面下导入工作台包失败的弹窗还是中文。这个模块的
+# `validate_dir()` 短句会被上层原样拼进 PackError / ValueError 再弹给用户，
+# 而 UI 层拿到的是 `str(e)`（已经拼好的成品），再 `T()` 也查不到表。
+# 所以**在产生文案的地方翻**（validate_dir 的 return / 各 raise 点）。
+from app.i18n import T
 
 # Bench.status 合法值（schema §3.3②）
 STATUS_VALUES = ("starting", "running", "stopped", "error", "unknown")
@@ -206,40 +211,40 @@ def validate_dir(path: str) -> tuple:
     3. web/index.html 存在且 >1KB；web/ 下 html 文件数 >1 → warning。
     """
     if not os.path.isdir(path):
-        return False, "目录不存在"
+        return False, T("目录不存在")
     # ---- 1. config.json ----
     cfg_path = os.path.join(path, "config.json")
     if not os.path.isfile(cfg_path):
-        return False, "缺少 config.json"
+        return False, T("缺少 config.json")
     cfg = _read_json(cfg_path)
     if cfg is None:
-        return False, "config.json 解析失败"
+        return False, T("config.json 解析失败")
     if not _valid_port(cfg.get("port")):
-        return False, "config.json 缺少合法的 port（1-65535）"
+        return False, T("config.json 缺少合法的 port（1-65535）")
     if not isinstance(cfg.get("host"), str):
-        return False, "config.json 缺少 host 字段"
+        return False, T("config.json 缺少 host 字段")
     # ---- 2. app.py（只编译不执行） ----
     app_path = os.path.join(path, "app.py")
     if not os.path.isfile(app_path):
-        return False, "缺少 app.py"
+        return False, T("缺少 app.py")
     try:
         with open(app_path, "r", encoding="utf-8") as f:
             src = f.read()
         compile(src, "app.py", "exec")
     except SyntaxError:
-        return False, "app.py 语法错误"
+        return False, T("app.py 语法错误")
     except (OSError, UnicodeDecodeError):
-        return False, "app.py 读取失败"
+        return False, T("app.py 读取失败")
     # ---- 3. web/index.html ----
     web_dir = os.path.join(path, "web")
     idx = os.path.join(web_dir, "index.html")
     if not os.path.isfile(idx):
-        return False, "缺少 web/index.html"
+        return False, T("缺少 web/index.html")
     try:
         if os.path.getsize(idx) <= 1024:       # >1KB
-            return False, "web/index.html 过小（需大于 1KB）"
+            return False, T("web/index.html 过小（需大于 1KB）")
     except OSError:
-        return False, "web/index.html 读取失败"
+        return False, T("web/index.html 读取失败")
     # 软检查：非单文件前端（不阻断导入，只提示）
     try:
         htmls = [n for n in os.listdir(web_dir)
@@ -247,7 +252,7 @@ def validate_dir(path: str) -> tuple:
     except OSError:
         htmls = []
     if len(htmls) > 1:
-        return True, "非单文件前端（web/ 下有多个 html 文件）"
+        return True, T("非单文件前端（web/ 下有多个 html 文件）")
     return True, ""
 
 
@@ -304,7 +309,7 @@ def import_folder(src: str) -> dict:
         shutil.copytree(src, dest)
     except Exception as e:
         _cleanup(dest)
-        raise RuntimeError("复制目录失败：%s" % e) from e
+        raise RuntimeError(T("复制目录失败：%s") % e) from e
     try:
         add(bench)
     except Exception:
@@ -346,17 +351,17 @@ def import_zip(src: str) -> dict:
         try:
             zf = zipfile.ZipFile(src)
         except (zipfile.BadZipFile, OSError) as e:
-            raise ValueError("不是合法的 zip 压缩包") from e
+            raise ValueError(T("不是合法的 zip 压缩包")) from e
         with zf:
             names = zf.namelist()
             for n in names:
                 if _unsafe_zip_name(n):
-                    raise ValueError("压缩包路径非法")
+                    raise ValueError(T("压缩包路径非法"))
             os.makedirs(staging, exist_ok=True)
             try:
                 zf.extractall(staging)
             except Exception as e:
-                raise ValueError("解压失败：%s" % e) from e
+                raise ValueError(T("解压失败：%s") % e) from e
         # ---- 校验（顶层 或 单层子目录下钻） ----
         content = staging
         ok, msg = validate_dir(content)
@@ -384,7 +389,7 @@ def import_zip(src: str) -> dict:
                 _cleanup(staging)
         except Exception as e:
             _cleanup(dest)
-            raise RuntimeError("移入目录失败：%s" % e) from e
+            raise RuntimeError(T("移入目录失败：%s") % e) from e
         try:
             add(bench)
         except Exception:
@@ -507,11 +512,11 @@ def inject_tool_url(bench: dict, api_base: str) -> None:
     bid = (bench or {}).get("id") or ""
     d = resolve_dir(bid)
     if not d or not os.path.isdir(d):
-        raise RuntimeError("工具台目录不存在，无法注入 tool.url")
+        raise RuntimeError(T("工具台目录不存在，无法注入 tool.url"))
     cfg_path = os.path.join(d, "config.json")
     cfg = _read_json(cfg_path)
     if cfg is None:
-        raise RuntimeError("config.json 读取失败，无法注入 tool.url")
+        raise RuntimeError(T("config.json 读取失败，无法注入 tool.url"))
     tool = cfg.get("tool")
     if not isinstance(tool, dict):
         tool = {}

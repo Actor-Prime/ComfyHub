@@ -176,6 +176,10 @@ for k in page._TRACK:
         w.cfg["instances"][1][k] = snap[k]
 assert w.cfg["instances"][1]["ssh_host"] == "192.168.1.50"
 assert w.cfg["instances"][1]["tunnel_local_port"] == 8288
+# 2026-12：切实例/退出前会检查「未保存修改」。上面这段是手工模拟保存，
+# 真实保存（_save）会把加载基准 _loaded 一起刷新 —— 这里补上同一句，
+# 否则本用例会被「页签改了没保存」的拦截框挡住（那是新功能的正确行为）。
+page._loaded = page._snapshot()
 
 # 页签截图（远程运维三分区）
 page.tabs.setCurrentIndex(3)

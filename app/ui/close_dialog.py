@@ -33,7 +33,10 @@ class CloseChoiceDialog(QDialog):
         d.setStyleSheet("color:#9aa4b2;")
         root.addWidget(d)
 
-        self.ck_remember = QCheckBox("记住我的选择（可在「系统设置」中更改）")
+        # 2026-12 未保存拦截：勾过「记住」之后退出不再提醒未保存的修改
+        # （切页拦截、页内重填拦截不受此标记影响，见 main_window.closeEvent）
+        self.ck_remember = QCheckBox(
+            "记住我的选择（可在「系统设置」中更改），勾选后不再提醒未保存的修改")
         root.addWidget(self.ck_remember)
         root.addStretch()
 

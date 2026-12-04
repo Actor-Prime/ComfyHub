@@ -127,6 +127,19 @@ EN_DICT = {
         "· Quit: closes ComfyHub (running ComfyUI instances stop too)\n"
         "· Minimize to tray: keeps running in the background, instances keep running",
     "记住我的选择（可在「系统设置」中更改）": "Remember my choice (changeable in Settings)",
+    "记住我的选择（可在「系统设置」中更改），勾选后不再提醒未保存的修改":
+        "Remember my choice (changeable in Settings); if checked, unsaved "
+        "changes will no longer be reported",
+    # ---- 未保存修改拦截（2026-12）----
+    "有未保存的修改": "Unsaved changes",
+    "确认保存": "Save",
+    "放弃修改": "Discard changes",
+    "先保存或放弃这些修改，才能继续；点「取消」留在此处。":
+        "Save or discard these changes to continue; click “Cancel” to stay here.",
+    "项修改未保存": "unsaved changes",
+    "保存并继续": "Save and continue",
+    "❌ 保存失败：": "❌ Save failed: ",
+    "●": "●",
     "退出程序": "Quit",
     "取消": "Cancel",
 
@@ -2282,3 +2295,104 @@ EN_KEYED = {
 }
 
 
+
+# ---------------------------------------------------------------- 追加（2026-12）
+# 工具台**导入 / 导出链路**的用户可见异常文案（客户反馈：英文界面下导入失败
+# 的弹窗还是中文）。只增不改：上面的词条一条没动、顺序没变。
+#
+# 规矩与别处一致：key 必须与源码里的中文原文**逐字一致**（含全角标点、
+# 空格、`%d` / `%s` 占位符位置）。源码侧写法是 `T("模板 %s") % 参数`
+# （先 T 后 %，T() 本身不做插值），所以这里的译文也必须保留同名占位符。
+# 出处：app/toolbench_pack.py、app/toolbench_registry.py。
+EN_DICT.update({
+    # ---------- toolbench_pack.py：包的读取 / 解包 / 提交 ----------
+    "缺少加密组件（cryptography），无法读写 .workbench 包":
+        "The encryption component (cryptography) is missing, so .workbench "
+        "packages cannot be read or written",
+    "打不开文件：%s": "Cannot open the file: %s",
+    "文件太小，不像是工作台包":
+        "The file is too small to be a Workbench package",
+    "不是 ComfyHub 工作台包（扩展名对不上内容）":
+        "Not a ComfyHub Workbench package (the extension does not match the "
+        "content)",
+    "包格式版本 %d 不被当前版本支持":
+        "Package format version %d is not supported by this version",
+    "包内容校验失败（文件被改动过或已损坏）":
+        "Package content check failed (the file was modified or is corrupted)",
+    "包里缺少 pack.json": "The package is missing pack.json",
+    "包内容不是合法的 zip：%s": "The package content is not a valid zip: %s",
+    "pack.json 结构异常": "pack.json has an unexpected structure",
+    "包内路径非法": "Illegal path inside the package",
+    "解包失败：%s": "Unpacking failed: %s",
+    "包内 %d 个文件与签名清单不符（%s），已拒绝导入":
+        "%d file(s) in the package do not match the signed list (%s), so the "
+        "import was refused",
+    "包内有 %d 个文件与签名清单不符（%s），已拒绝导入":
+        "%d file(s) in the package do not match the signed list (%s), so the "
+        "import was refused",
+    "包内有 %d 个文件与签名清单不符（%s），可能已被替换":
+        "%d file(s) in the package do not match the signed list (%s) and may "
+        "have been replaced",
+    "包内工具台不完整：%s": "The Workbench inside the package is incomplete: %s",
+    "写入工具台目录失败：%s": "Failed to write into the Workbench folder: %s",
+    # 多份 pack.json（顶层只能有一份）
+    "包内有 %d 份 pack.json（顶层只能有一份），无法确定哪一份有效，已拒绝导入。"
+    "如果是 0.8.47 及更早版本导出的包，请让作者用新版重新导出。":
+        "The package contains %d pack.json files (only one is allowed at the "
+        "top level), so it is unclear which one is valid and the import was "
+        "refused. If this package was exported by 0.8.47 or earlier, please "
+        "ask the author to re-export it with a newer version.",
+    # 条目名异常（合并成一句拼给人看）
+    "包内路径异常：%s —— 解包后会有文件写到同一个位置，已拒绝导入":
+        "Unsafe paths in the package: %s — unpacking would make several files "
+        "land in the same place, so the import was refused",
+    "「%s」与「%s」会被当成同一个文件":
+        "“%s” and “%s” would be treated as the same file",
+    "条目名含非法字符（「%s」）": "An entry name contains illegal characters (“%s”)",
+    "条目名越出了包的范围（「%s」）":
+        "An entry name points outside the package (“%s”)",
+    "另有 %d 处异常": "%d more problem(s)",
+    # commit() 拼在已有结论后面的补语（英文要能被 _REFUSE_MARKS 里的 "refused" 认出来）
+    "，已拒绝导入": ", so the import was refused.",
+    # ---------- toolbench_pack.py：导出 ----------
+    "工具台目录不存在": "The Workbench folder does not exist",
+    "工具台目录不完整：%s": "The Workbench folder is incomplete: %s",
+    "原包为锁死模式，不能导出为允许衍生":
+        "The original package is locked, so it cannot be exported as "
+        "derivable",
+    "未填写作者名，本次导出不含签名（来源链已断开）":
+        "No author name was given, so this export carries no signature "
+        "(the provenance chain is broken here)",
+    "打包失败：%s": "Packing failed: %s",
+    "写文件失败：%s": "Writing the file failed: %s",
+    "已导出": "Exported",
+    # ---------- toolbench_registry.py：validate_dir 三件套 ----------
+    "目录不存在": "The folder does not exist",
+    "缺少 config.json": "config.json is missing",
+    "config.json 解析失败": "config.json could not be parsed",
+    "config.json 缺少合法的 port（1-65535）":
+        "config.json has no valid port (1-65535)",
+    "config.json 缺少 host 字段": "config.json is missing the host field",
+    "缺少 app.py": "app.py is missing",
+    "app.py 语法错误": "app.py has a syntax error",
+    "app.py 读取失败": "app.py could not be read",
+    "缺少 web/index.html": "web/index.html is missing",
+    "web/index.html 过小（需大于 1KB）":
+        "web/index.html is too small (it must be larger than 1 KB)",
+    "web/index.html 读取失败": "web/index.html could not be read",
+    "非单文件前端（web/ 下有多个 html 文件）":
+        "Multi-file front end (web/ contains more than one html file)",
+    # ---------- toolbench_registry.py：文件夹 / zip 导入 ----------
+    "复制目录失败：%s": "Copying the folder failed: %s",
+    "不是合法的 zip 压缩包": "Not a valid zip archive",
+    "压缩包路径非法": "Illegal path inside the zip archive",
+    "解压失败：%s": "Extracting failed: %s",
+    "移入目录失败：%s": "Moving into the Workbench folder failed: %s",
+    # ---------- toolbench_registry.py：启动前注入 tool.url ----------
+    # 这两条属「启动工具台」链路（不是导入/导出），但同样是用户可见的异常：
+    # 工具台目录在启动前被删 / config.json 被改坏时，toast 里就是这两句。
+    "工具台目录不存在，无法注入 tool.url":
+        "The Workbench folder no longer exists, so tool.url cannot be injected",
+    "config.json 读取失败，无法注入 tool.url":
+        "config.json could not be read, so tool.url cannot be injected",
+})
