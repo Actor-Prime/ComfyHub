@@ -151,7 +151,10 @@ A: 看 `%APPDATA%\ComfyHub\crash.log`——内置黑匣子记录完整异常堆�
 
 ## 📄 开源协议
 
-[MIT License](LICENSE)
+[MIT License](LICENSE)（LICENSE 只放标准 MIT 全文，便于平台自动识别协议）
+
+附加声明见 [DISCLAIMER.txt](DISCLAIMER.txt)：实验性半成品、AI 辅助生成的版权说明、
+商业用途责任自负。它**不改变 MIT 授予的任何权利**。
 
 ---
 
