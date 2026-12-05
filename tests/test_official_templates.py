@@ -94,6 +94,19 @@ def part_a(tmp):
     check("带数字的词保持原样",
           wl._pretty_title("3d_hunyuan3d_image_to_model") ==
           "3D Hunyuan3d Image to Model")
+    # 2026-12：官方把 Wan2.2 写成 wan2_2，旧美化会拆成「Wan2 2」，用户看不懂
+    check("版本号还原成小数点（Wan2.2）",
+          wl._pretty_title("video_wan2_2_14B_t2v") == "Video Wan2.2 14B T2V",
+          wl._pretty_title("video_wan2_2_14B_t2v"))
+    check("三段版本号也不丢",
+          wl._pretty_title("video_wan2_2_1_14B_i2v") == "Video Wan2.2.1 14B I2V",
+          wl._pretty_title("video_wan2_2_1_14B_i2v"))
+    check("品牌前缀 + 版本号（SD3.5）",
+          wl._pretty_title("sd3_5_txt2img") == "SD3.5 Txt2img",
+          wl._pretty_title("sd3_5_txt2img"))
+    check("数字不在词尾时不合并（image_2_video）",
+          wl._pretty_title("image_2_video") == "Image 2 Video",
+          wl._pretty_title("image_2_video"))
     tags = wl._slug_tags("video_minimax_h3_t2v")
     check("t2v 映射成文生视频", "文生视频" in tags, tags)
     check("h3 映射成 MiniMax H3", "MiniMax H3" in tags, tags)

@@ -355,6 +355,7 @@ _BRAND_CASE = {
     "api": "API", "vae": "VAE", "lora": "LoRA", "h3": "H3", "3d": "3D",
     "t2v": "T2V", "i2v": "I2V", "t2i": "T2I", "i2i": "I2I", "v2v": "V2V",
     "fl2v": "FL2V", "fl2va": "FL2VA", "ref2v": "REF2V", "ref2va": "REF2VA",
+    "flf2v": "FLF2V",
 }
 
 
@@ -363,16 +364,38 @@ _MINOR_WORDS = {"to", "of", "and", "for", "in", "on", "by", "at", "the", "a", "a
 
 
 def _pretty_title(stem: str) -> str:
-    """3d_hunyuan3d_image_to_model → 3D Hunyuan3d Image to Model"""
-    words = []
+    """3d_hunyuan3d_image_to_model → 3D Hunyuan3d Image to Model
+
+    版本号要还原成小数点：官方文件名把 Wan2.2 写成 `wan2_2`，而分词把下划线
+    （以及点号本身）都当分隔符，不合并的话会显示成「Wan2 2 5B」这种读不懂的样子。
+    规则：当前词是纯数字、且上一个词以数字结尾 → 拼成 `X.Y`（只合并一层，
+    `wan2_2_1` → `wan2.2.1` 也自然成立）。
+    """
+    merged = []
     for w in _SLUG_SPLIT.split(stem or ""):
         if not w:
             continue
+        if merged and w.isdigit() and merged[-1][-1:].isdigit():
+            merged[-1] = merged[-1] + "." + w
+        else:
+            merged.append(w)
+
+    words = []
+    for w in merged:
         low = w.lower()
         if low in _MINOR_WORDS and words:
             words.append(low)
         elif low in _BRAND_CASE:
             words.append(_BRAND_CASE[low])
+        elif "." in w:
+            # 版本号：前缀命中品牌表就沿用品牌大小写（sd3.5 → SD3.5）
+            head, _, tail = w.partition(".")
+            if head.lower() in _BRAND_CASE:
+                words.append(_BRAND_CASE[head.lower()] + "." + tail)
+            elif w.isupper():
+                words.append(w)
+            else:
+                words.append(w[:1].upper() + w[1:])
         elif w.isupper():
             words.append(w)
         elif len(w) <= 3:
