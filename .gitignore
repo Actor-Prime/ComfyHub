@@ -147,5 +147,15 @@ tools/.PKGINFO
 # 全量回归驱动与日志（.artifacts 里只有结论文档入库，跑测产物不入库）
 .artifacts/run_all_tests.py
 .artifacts/regress_*.log
-.artifacts/regress_run.out
+.artifacts/regress_*.out
 .artifacts/regress_logs/
+
+# 一次性复现/取证脚本与截图（2026-12 导航高亮 Bug）：结论进 RELEASE 说明，
+# 脚本只在本地可复跑，不入库（免得变成没人维护的“测试”）
+.artifacts/repro_*.py
+.artifacts/repro_*.out
+.artifacts/verify_*.py
+.artifacts/qa_check_k1_prefix.py
+.artifacts/bug_nav_*.png
+.artifacts/build_*.log
+.artifacts/gh_release.log

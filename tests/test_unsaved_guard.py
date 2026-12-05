@@ -18,6 +18,13 @@
   I. AI 配置库镜像键合并：改一次模型名只算 1 项（不是 3/6 项），
      而 `_save` 的保存确认框仍列全量。
   J. 实例页写盘失败 → 字段回滚、改动仍在。
+  K. 真实鼠标点击导航 + 真实模态框（不打桩 ask_changes）：2026-12 客户反馈的
+     「点工具台→取消后左侧高亮停在工具台」只有真 press/release 才复现，老的
+     C3 用 setCurrentRow 走不到这条路径。K1 取消（本 Bug 验收点，current /
+     selection / stack 三者都要回设置页）、K2 放弃修改、K3 确认保存（含第二层
+     「保存并继续」）、K4 延迟窗口里连点两个目标只弹 1 个框、K5 程序内 goto
+     与点导航同一条延迟通道（返回时仍停原页、pump 一轮才生效；源页脏时同样
+     被 1 个框拦住）。
 
 用法：.venv_build/Scripts/python.exe tests/test_unsaved_guard.py
 """
@@ -586,6 +593,272 @@ check("J3 改动还在（底栏仍会提示，且写明这次没存上）",
 page.revert_pending()
 pump(0.15)
 check("J4 回滚后不脏", not page.is_dirty(), page.unsaved_items())
+
+
+# ================================================================ K. 真实鼠标点击导航 + 真实模态框
+# 2026-12 客户反馈的「取消后左侧高亮停在工具台」，只有**真点鼠标**才复现：
+# QListWidget 在 mousePress 里就把 current 改掉，selection 要等 mouseRelease 才跟上。
+# 上面 C3 用 setCurrentRow 直接改 current，走不到「press → 模态框 → 取消 → release
+# 覆盖」这条路径，所以这个 Bug 从老用例里漏了过去（这是本节存在的全部理由）。
+#
+# 本节两条铁律：
+#   1. 必须走 QTest.mouseClick（真 press/release），不能 figure 成 setCurrentRow；
+#   2. 必须用**真**的 ask_changes / confirm_changes（不打桩）：模态框跑在 exec()
+#      的嵌套事件循环里，靠 QTimer 轮询 activeModalWidget() 去找按钮点掉；
+#      handler 里绝不写阻塞式 pump 死循环 —— 那会和嵌套循环互相卡死。
+#      点击器同时充当兜底：任何没排到按钮的框一律按「取消」/reject 关掉，
+#      所以即使产品代码弹出意外框，pump() 也不会被永久卡住。
+print("\n=== K. 真实鼠标点击导航 + 真实模态框")
+
+import importlib                                     # noqa: E402
+from PySide6.QtCore import Qt, QTimer                # noqa: E402
+from PySide6.QtTest import QTest                     # noqa: E402
+from PySide6.QtWidgets import QDialog                # noqa: E402
+
+# C~J 节把 ask_changes / confirm_changes 换成了桩，这里必须还原成真实现
+# ⚠ 注意：reload 之后 C~J 打的桩**全部失效**（cd.ask_changes / confirm_changes /
+# _build_changes_dialog 都换成了真函数）。本节要的就是真模态框；但将来若有人在
+# K 节**之后**再加依赖打桩的用例，必须自己重新 patch_ask(...) / patch_confirm(...)，
+# 别指望前面 C~J 的桩还在 —— 否则会弹出真模态框，把用例挂死。
+cd = importlib.reload(cd)
+check("K0a 已还原真实的 changes_dialog（不是桩）",
+      getattr(cd.ask_changes, "__name__", "") == "ask_changes"
+      and getattr(cd.confirm_changes, "__name__", "") == "confirm_changes",
+      (getattr(cd.ask_changes, "__name__", "?"),
+       getattr(cd.confirm_changes, "__name__", "?")))
+
+_MODAL = {"queue": [], "log": [], "alive": False}
+
+
+def _click_modal(dlg):
+    """按「期望队列」点掉一个模态框；没排到就按「取消」/reject —— 绝不放它卡住事件循环"""
+    want = _MODAL["queue"].pop(0) if _MODAL["queue"] else ""
+    btns = {b.text(): b for b in dlg.findChildren(QPushButton)}
+    if want and want in btns:
+        _MODAL["log"].append((dlg.windowTitle(), want))
+        btns[want].click()
+        return
+    for alt in ("取消", "关闭", "确定"):
+        if alt in btns:
+            _MODAL["log"].append((dlg.windowTitle(), "!" + alt))
+            btns[alt].click()
+            return
+    _MODAL["log"].append((dlg.windowTitle(), "!reject"))
+    dlg.reject()
+
+
+def _modal_tick():
+    """轮询当前模态框（跑在 exec() 的嵌套事件循环里，点完立刻返回，不做阻塞等待）"""
+    if not _MODAL["alive"]:
+        return
+    try:
+        dlg = QApplication.activeModalWidget()
+        if isinstance(dlg, QDialog):
+            _click_modal(dlg)
+    finally:
+        if _MODAL["alive"]:
+            QTimer.singleShot(25, _modal_tick)
+
+
+def expect_modals(*texts):
+    """声明本轮点导航时期望看到的框（按出现顺序给出要点的按钮文本）"""
+    _MODAL["queue"] = list(texts)
+    _MODAL["log"] = []
+
+
+def modal_log():
+    return list(_MODAL["log"])
+
+
+def wait_modal(n=1, sec=4.0):
+    """等最多 sec 秒到「见过的模态框 ≥ n 个」，再把后续的切页/落盘跑完
+
+    超时**不**死等：到点就返回，由调用方按 log 判失败并打诊断。
+    """
+    t0 = time.time()
+    while time.time() - t0 < sec and len(_MODAL["log"]) < n:
+        app.processEvents()
+        time.sleep(0.02)
+    pump(0.2)          # 收尾：让 exec() 的嵌套循环退出、_flush_nav 里的切页跑完
+    return list(_MODAL["log"])
+
+
+def diag(msg=""):
+    """超时/异常时的现场取证：框在哪、按钮有哪些、导航与内容区各停在哪"""
+    dlg = QApplication.activeModalWidget()
+    btns = [b.text() for b in dlg.findChildren(QPushButton)] if dlg is not None else []
+    print(f"     诊断{('：' + msg) if msg else ''} 模态框={dlg.windowTitle() if dlg else None}"
+          f" 按钮={btns} nav.currentRow={win.nav.currentRow()}"
+          f" 设置项选中={win.nav.item(NAV.SETTINGS).isSelected()}"
+          f" 工具台选中={win.nav.item(NAV.TOOLS).isSelected()}"
+          f" stack={win.stack.currentIndex()}"
+          f" _nav_pending={getattr(win, '_nav_pending', '?')}")
+
+
+def click_nav(row):
+    """用真实 mousePress/mouseRelease 点左侧导航项（本 Bug 的复现前提）"""
+    item = win.nav.item(row)
+    rect = win.nav.visualItemRect(item)
+    if rect.isEmpty():                 # 还没布局出来：先滚到可见再取一次
+        win.nav.scrollToItem(item)
+        app.processEvents()
+        rect = win.nav.visualItemRect(item)
+    QTest.mouseClick(win.nav.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
+    return rect
+
+
+def make_dirty():
+    """把主题切到另一个值 → 制造一个「必存」的改动（等防抖刷完底栏）"""
+    idx = next((i for i in range(sp.cb_theme.count())
+                if sp.cb_theme.itemData(i) != sp.cb_theme.currentData()), -1)
+    sp.cb_theme.setCurrentIndex(idx)
+    pump(0.35)
+    return sp.cb_theme.currentData()
+
+
+def back_to_settings():
+    """回到设置页并清干净（每个 K 用例的统一起点）"""
+    win._nav_guard_off = False          # 前面用例别把 guard 留成 True
+    win.goto(NAV.SETTINGS)
+    pump(0.4)
+    sp.revert_pending()
+    pump(0.2)
+
+
+_MODAL["alive"] = True
+QTimer.singleShot(25, _modal_tick)
+
+back_to_settings()
+check("K0b 起点：内容区与导航都在设置页",
+      win.stack.currentIndex() == NAV.SETTINGS
+      and win.nav.currentRow() == NAV.SETTINGS
+      and win.nav.item(NAV.SETTINGS).isSelected(), diag())
+
+# ---- K1 取消：本 Bug 的验收点（高亮必须跟着内容回设置页）----
+_cfg_theme = str((win.cfg.get("settings") or {}).get("theme") or "")
+_theme_k1 = make_dirty()
+check("K1.0 制造脏状态", sp.is_dirty(), sp.unsaved_items())
+expect_modals("取消")
+_rect = click_nav(NAV.TOOLS)
+if _rect.isEmpty():
+    diag("导航项没布局出来，mouseClick 打空")
+_log = wait_modal(1)
+check("K1.1 真点导航确实弹出了拦截框", len(_log) == 1, _log)
+check("K1.2 取消后导航 current 回到设置页",
+      win.nav.currentRow() == NAV.SETTINGS, win.nav.currentRow())
+check("K1.3 取消后高亮（selection）也在设置页",
+      win.nav.item(NAV.SETTINGS).isSelected() is True)
+check("K1.4 取消后工具台没有被选中",
+      win.nav.item(NAV.TOOLS).isSelected() is False)
+check("K1.5 取消后内容区仍停在设置页",
+      win.stack.currentIndex() == NAV.SETTINGS, win.stack.currentIndex())
+check("K1.6 取消没有把用户的改动回滚掉",
+      sp.cb_theme.currentData() == _theme_k1, sp.cb_theme.currentData())
+check("K1.7 取消后设置页仍判脏", sp.is_dirty(), sp.unsaved_items())
+
+# ---- K2 放弃修改：真的切过去，设置页回滚且不脏 ----
+expect_modals("放弃修改")
+click_nav(NAV.TOOLS)
+_log = wait_modal(1)
+check("K2.1 弹了拦截框", len(_log) == 1, _log)
+check("K2.2 放弃修改后切到工具台", win.stack.currentIndex() == NAV.TOOLS,
+      win.stack.currentIndex())
+check("K2.3 导航 current 也在工具台", win.nav.currentRow() == NAV.TOOLS,
+      win.nav.currentRow())
+check("K2.4 工具台是选中态（current/selection/stack 三者一致）",
+      win.nav.item(NAV.TOOLS).isSelected() is True
+      and win.nav.item(NAV.SETTINGS).isSelected() is False)
+check("K2.5 设置页已回滚到配置值",
+      str(sp.cb_theme.currentData()) == _cfg_theme,
+      f"{sp.cb_theme.currentData()} vs {_cfg_theme}")
+check("K2.6 设置页不再脏", not sp.is_dirty(), sp.unsaved_items())
+
+# ---- K3 确认保存：第一层「确认保存」+ 第二层「保存并继续」，都点掉后切页 ----
+back_to_settings()
+_theme_k3 = make_dirty()
+check("K3.0 制造脏状态", sp.is_dirty(), sp.unsaved_items())
+expect_modals("确认保存", "保存并继续")
+click_nav(NAV.TOOLS)
+_log = wait_modal(2)
+check("K3.1 两层框各弹一次（确认保存 → 保存并继续）", len(_log) == 2, _log)
+check("K3.2 确认保存后切到工具台", win.stack.currentIndex() == NAV.TOOLS,
+      win.stack.currentIndex())
+check("K3.3 导航 current/selection 与内容区一致",
+      win.nav.currentRow() == NAV.TOOLS
+      and win.nav.item(NAV.TOOLS).isSelected() is True,
+      (win.nav.currentRow(), win.nav.item(NAV.TOOLS).isSelected()))
+check("K3.4 主题已落盘到 cfg",
+      str((win.cfg.get("settings") or {}).get("theme") or "") == str(_theme_k3),
+      (win.cfg.get("settings") or {}).get("theme"))
+check("K3.5 保存后不再脏", not sp.is_dirty(), sp.unsaved_items())
+
+# ---- K4 延迟窗口里连点两个目标：只弹 1 个框，落到最新目标 ----
+back_to_settings()
+make_dirty()
+check("K4.0 制造脏状态", sp.is_dirty(), sp.unsaved_items())
+expect_modals("放弃修改")
+win.nav.setCurrentRow(NAV.TOOLS)      # 同一轮延迟窗口里连续两次切页请求
+win.nav.setCurrentRow(NAV.CONSOLE)
+_log = wait_modal(1)
+check("K4.1 只弹了 1 个拦截框（不叠框）", len(_log) == 1, _log)
+check("K4.2 落在最新目标（控制台）", win.stack.currentIndex() == NAV.CONSOLE,
+      win.stack.currentIndex())
+check("K4.3 current/selection/stack 三者一致",
+      win.nav.currentRow() == NAV.CONSOLE
+      and win.nav.item(NAV.CONSOLE).isSelected() is True
+      and win.nav.item(NAV.TOOLS).isSelected() is False,
+      (win.nav.currentRow(), win.nav.item(NAV.CONSOLE).isSelected(),
+       win.nav.item(NAV.TOOLS).isSelected()))
+
+# ---- K5 程序内跳页 goto：与用户点导航走**同一条延迟通道**
+# 定稿口径（2026-12，主理人裁定方案 a）：goto == nav.setCurrentRow，拦截与切页都推到
+# 下一轮事件循环，所以
+#   (1) goto 返回时 stack **仍是原页**（这就是「延迟一帧」的定义性断言，K5.1）；
+#   (2) 源页面脏时 goto 照样被 1 个拦截框拦住，点取消就留在原页（K5.6~K5.9）；
+#   (3) 唯一同步通道是 _nav_guard_off（取消回退 _select_nav_silently /
+#       保存失败跳回 _goto_unsaved_page）。
+# 为什么不做「按事件来源区分」：修复前的老 _on_nav 本来也会拦 goto，5 个调用点都是
+# 「跳过去、下一轮才用目标页」，延迟反而把可能的模态框挪出了点击回调的同步栈。
+back_to_settings()
+check("K5.0 起点干净（不脏就不该有框）", not sp.is_dirty(), sp.unsaved_items())
+expect_modals()
+win.goto(NAV.HOME)
+check("K5.1 goto 返回后（不 pump）内容区**仍停在原页** —— 走的是延迟通道，没同步切页",
+      win.stack.currentIndex() == NAV.SETTINGS, win.stack.currentIndex())
+check("K5.2 goto 返回时也不弹框（拦截推到下一轮事件循环）",
+      len(modal_log()) == 0, modal_log())
+pump(0.5)
+check("K5.3 goto + 一轮事件循环后内容区到首页",
+      win.stack.currentIndex() == NAV.HOME, win.stack.currentIndex())
+check("K5.4 导航 current / selection 与内容区一致",
+      win.nav.currentRow() == NAV.HOME
+      and win.nav.item(NAV.HOME).isSelected() is True
+      and win.nav.item(NAV.SETTINGS).isSelected() is False,
+      (win.nav.currentRow(), win.nav.item(NAV.HOME).isSelected()))
+check("K5.5 页面不脏，goto 全程没弹拦截框", len(modal_log()) == 0, modal_log())
+
+# goto 在源页面脏时同样被拦：点取消 → 留在原页，三处一致且改动不丢
+back_to_settings()
+_theme_k5 = make_dirty()
+check("K5.6 制造脏状态", sp.is_dirty(), sp.unsaved_items())
+expect_modals("取消")
+win.goto(NAV.HOME)
+_log = wait_modal(1)
+check("K5.7 脏时 goto 也会弹 1 个拦截框", len(_log) == 1, _log)
+check("K5.8 点取消 → 内容区留在设置页",
+      win.stack.currentIndex() == NAV.SETTINGS, win.stack.currentIndex())
+check("K5.9 current / selection 也在设置页",
+      win.nav.currentRow() == NAV.SETTINGS
+      and win.nav.item(NAV.SETTINGS).isSelected() is True
+      and win.nav.item(NAV.HOME).isSelected() is False,
+      (win.nav.currentRow(), win.nav.item(NAV.SETTINGS).isSelected(),
+       win.nav.item(NAV.HOME).isSelected()))
+check("K5.10 取消后改动还在、仍判脏",
+      sp.cb_theme.currentData() == _theme_k5 and sp.is_dirty(), sp.unsaved_items())
+sp.revert_pending()
+pump(0.2)
+
+_MODAL["alive"] = False               # 收工：停掉点击器，后面不再碰模态框
 
 print()
 _total = len(RESULTS)

@@ -4,7 +4,7 @@ import os
 import time as _time
 import uuid
 
-from PySide6.QtCore import QSize, Qt, QRect, QRectF, QTimer, QEvent
+from PySide6.QtCore import QSize, Qt, QRect, QRectF, QTimer, QEvent, QItemSelectionModel
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
 from app.ui.nav import NAV
 from PySide6.QtWidgets import (
@@ -204,6 +204,8 @@ class MainWindow(QMainWindow):
         self._quit_direct = False    # 托盘「退出」直通标志（防被关闭行为「最小化」分支截胡）
         self._nav_row = 0            # 上一次停在哪一页（切页拦截要据此退回）
         self._nav_guard_off = False  # 主窗自己跳页时关掉切页拦截（不然会自己拦自己）
+        self._nav_pending = None     # 已收到、还没处理的切页请求行（延迟到下一轮事件循环）
+        self._nav_flushing = False   # 延迟处理已排队/正在执行（防重入，也防叠第二个拦截框）
         self._gpu_monitor = None     # 显卡监控栏（0.8.42 T02）：Tool 顶层窗，退出必须显式关
 
         central = _Backdrop()
@@ -935,15 +937,67 @@ class MainWindow(QMainWindow):
                 w.on_instance_changed()
 
     # ---------- 导航 ----------
-    def _on_nav(self, row):
-        prev = getattr(self, "_nav_row", row)
-        if row != prev and not self._nav_guard_off:
+    # 2026-12 客户反馈（高亮与内容错位）：用户点左侧导航的那一瞬间，QListWidget 是
+    # 在 mousePress 里就把 current 改掉的，而 selection 要等 release 才跟上。老实现
+    # 直接在 currentRowChanged 的同步栈里弹**模态**拦截框：点「取消」时
+    # setCurrentRow(prev) 只把 current 设回去了，press 还没返回、selection 还挂在
+    # 原页；等 press 返回、release 一到，Qt 又把 selection 设成被点的那一项 ——
+    # current=原页、selection=目标页。视觉高亮跟的是 selection，于是「窗口还停在
+    # 设置页、左侧却亮着工具台」。
+    # 修法：用户切页的请求一律先记成 pending，QTimer.singleShot(0) 推到下一轮事件
+    # 循环再拦截（此时 press/release 都已收尾，setCurrentRow 能同时把 current 与
+    # selection 一起设回去），绝不在鼠标事件的同步栈里开模态框。
+    def _on_nav(self, row) -> None:
+        """导航 currentRow 变化 → 切页（用户点导航走延迟通道，主窗自跳走同步通道）"""
+        if self._nav_guard_off:
+            # 主窗自己跳页（_select_nav_silently / _goto_unsaved_page）：
+            # 当场生效，既不进拦截也不排队 —— 语义与改造前完全一致。
+            self._nav_pending = None
+            self._apply_nav_page(row)
+            return
+        row = int(row)
+        if self._nav_pending is None and row == getattr(self, "_nav_row", row):
+            # 没换页（Qt 对重复 setCurrentRow 会直接 return，正常进不来）：保持幂等
+            self._apply_nav_page(row)
+            return
+        # 合并到最新目标：延迟窗口里又点了别的项，只认最后一次，绝不叠第二个框
+        self._nav_pending = row
+        if not self._nav_flushing:
+            self._nav_flushing = True
+            # 带 context 对象：窗口先销毁时 Qt 自动丢这个定时器，不会回调到死对象
+            QTimer.singleShot(0, self, self._flush_nav)
+
+    def _flush_nav(self) -> None:
+        """延迟执行切页拦截：一轮事件循环之后再做决策（一次只处理一个请求）"""
+        try:
+            row = self._nav_pending
+            self._nav_pending = None
+            if row is None:
+                return
+            if row < 0:
+                # current 被清空（极端情况，比如导航项被移除）：不弹框，
+                # 交给 finally 里的 _resync_nav() 把导航拉回原页
+                return
+            prev = getattr(self, "_nav_row", row)
+            if row == prev:
+                self._apply_nav_page(row)       # 点了又点回原页：不用打扰用户
+                return
             # 切页拦截（2026-12 客户反馈，规格 2）：只看「正在离开的那一页」——
             # 别的页控件值不会因为切页被重填，拦了只是无意义骚扰。
-            act = self._resolve_unsaved("nav")
-            if act in ("cancel", "fail"):
-                self._select_nav_silently(prev)     # 退回原页，控件值一个字不动
+            if self._resolve_unsaved("nav") in ("cancel", "fail"):
+                self._revert_nav(prev)          # 退回原页，控件值一个字不动
                 return
+            self._apply_nav_page(row)
+        finally:
+            # 模态框/延迟窗口里攒下的请求一律丢弃，但导航必须与内容对齐，
+            # 否则又会回到「内容 A、高亮 B」的错位状态
+            self._nav_pending = None
+            self._nav_flushing = False
+            self._resync_nav()
+
+    def _apply_nav_page(self, row: int) -> None:
+        """把导航请求落到内容区（原 _on_nav 后半段，同步/延迟两条通道共用）"""
+        row = int(row)
         self._nav_row = row
         self.stack.setCurrentIndex(row)
         self.title_bar.lb_page.setText(NAV_ITEMS[row][1])
@@ -955,15 +1009,58 @@ class MainWindow(QMainWindow):
         if i18n.get_lang() != "zh":
             i18n.apply_language(self, i18n.get_lang())
 
-    def _select_nav_silently(self, row: int):
-        """把导航栏退回原页（取消切页时用，不再走一次拦截逻辑）"""
+    def _select_nav_silently(self, row: int) -> None:
+        """把导航栏切/退回某一页（主窗自跳 + 取消切页共用，不再走一次拦截逻辑）"""
         if row is None or row < 0:
             return
         self._nav_guard_off = True
         try:
             self.nav.setCurrentRow(row)
+            # QListWidget::setCurrentRow 在「current 已经是这一行」时会直接 return
+            # （index == currentIndex() → return），这时 selection 可能还挂在被点的
+            # 那一项上 —— 显式再钉一次，保证 current / selection / stack 三者一致
+            # （本 Bug 的验收点：取消后高亮必须回到原页）
+            self._pin_nav_selection(row)
         finally:
             self._nav_guard_off = False
+
+    def _pin_nav_selection(self, row: int) -> None:
+        """把 current 与 selection 一起钉到 row（双保险，出错不该影响切页）
+
+        本 Bug 的本质就是 current 与 selection 被 mouse release 拆开过，
+        回退时不能指望 QListWidget 自己帮我们同步（它的 setCurrentRow 在
+        「current 已经是这一行」时会直接 return，selection 就留在错的那一行）。
+        所以：显式清选 → 选中该行 → 再把 current 也按 ClearAndSelect 钉到它，
+        三者同源。
+        """
+        try:
+            item = self.nav.item(int(row))
+            if item is None:
+                return
+            self.nav.clearSelection()
+            item.setSelected(True)
+            self.nav.setCurrentItem(item, QItemSelectionModel.ClearAndSelect)
+        except Exception:                       # noqa: BLE001 - 纯视觉，失败不阻断
+            pass
+
+    def _nav_row_selected(self, row: int) -> bool:
+        item = self.nav.item(int(row))
+        return bool(item is not None and item.isSelected())
+
+    def _revert_nav(self, row: int) -> None:
+        """未保存拦截点了取消/保存失败 → 导航退回原页（current 与 selection 都要回去）"""
+        if row is None or row < 0:
+            return
+        self._select_nav_silently(row)
+
+    def _resync_nav(self) -> None:
+        """收尾对齐：导航的 current/selection 必须与 _nav_row（内容区）一致"""
+        row = getattr(self, "_nav_row", None)
+        if row is None or row < 0:
+            return
+        if self.nav.currentRow() == int(row) and self._nav_row_selected(row):
+            return
+        self._select_nav_silently(row)
 
     # ---------- 未保存修改拦截（2026-12 客户反馈：改了设置没点保存就关窗，改动没了）----------
     def _title_of_unsaved(self, widget) -> str:
@@ -1093,6 +1190,14 @@ class MainWindow(QMainWindow):
             self._nav_guard_off = False
 
     def goto(self, row):
+        """程序内跳页：走与用户点导航同一条通道（延迟一帧 + 照旧可被拦截）
+
+        这里不做「按事件来源区分」的复杂判断：`win.goto(...)` 的调用方都是
+        「跳过去、下一轮事件循环再操作目标页」（用例也是 goto 之后 pump 再断言），
+        而延迟一帧反倒把可能的模态框挪出了点击/定时器回调的同步栈。
+        需要「立刻生效、且绝不弹框」的地方（保存失败跳回问题页）本来就走
+        _nav_guard_off + _goto_unsaved_page，那条路仍是同步的。
+        """
         self.nav.setCurrentRow(row)
 
     # ---------- 插件加载失败提示（2026-11-14）----------
