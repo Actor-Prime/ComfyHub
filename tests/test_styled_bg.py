@@ -43,6 +43,7 @@ _SELF_PAINTED = {
     "TbClose",                                       # QPushButton（标题栏关闭）
     "StatBar", "FixProgress",                        # QProgressBar
     "LogConsole",                                    # QPlainTextEdit
+    "SnapHint",                                      # QLabel（快照页顶部说明条）
     "BannerScrim",                                   # 自绘 QFrame（QPainterPath）
 }
 

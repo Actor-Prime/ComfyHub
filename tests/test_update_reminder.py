@@ -20,6 +20,11 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+# D-09（2026-12-05）：裸 sys.exit 走解释器收尾时 QApplication 还活着，Qt 静态析构
+# 在 DLL_PROCESS_DETACH 里访问已回收的对象 → 约 2/10 以 0xC0000005 退出（断言全绿也判红）。
+# 统一改用 _qa_exit.clean_exit：绕过 detach、退出码原样保留。
+from _qa_exit import clean_exit       # noqa: E402
+
 # 数据目录隔离（2026-11-13）：MainWindow 会读写 config.json，真实跑会把
 # update_next_check 写进用户配置、还会让下一次测试一开局就被「周期点未到」挡住
 # （表现为第二次跑必红一项）。每次运行给一个全新的临时 APPDATA 即可。
@@ -410,7 +415,7 @@ def main():
     check("存档 False 时开关显示为未勾选", not pg2.ck_upd_delayed.isChecked())
 
     print(f"\n===== 延迟更新提醒 =====\n通过 {PASS} / 失败 {FAIL}")
-    sys.exit(1 if FAIL else 0)
+    clean_exit(1 if FAIL else 0)
 
 
 if __name__ == "__main__":

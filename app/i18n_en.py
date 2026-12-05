@@ -207,6 +207,63 @@ EN_DICT = {
     "创建救援快照": "Create rescue snapshot",
     "还原选中备份": "Restore selected backup",
     "回滚选中快照": "Roll back to selected snapshot",
+    # ---- 快照 / 备份页重做（2026-12-05：客户反馈「界面没用懂 + 没有删除按钮」）----
+    # 说明条是三行一个 QLabel：_tr() 对含 \n 的文案**逐行查表**，
+    # 所以这里必须一行一条，不能写成整块多行键（写了也查不到）。
+    "环境备份 = 一份 pip 依赖清单 + 插件清单，用来按原版本重装依赖（重装耗时较长）。":
+        "Environment backup = a pip dependency list + a plugin list, used to reinstall "
+        "the exact versions (reinstalling takes a while).",
+    "救援快照 = 当前插件的启停状态，回滚只切换启停，不删除任何插件文件。":
+        "Rescue snapshot = the current enabled/disabled state of plugins; rolling back "
+        "only toggles them and never deletes any plugin file.",
+    "两类都只存清单，不复制模型和插件本体，所以体积很小、可以随便建。":
+        "Both store lists only — no models, no plugin bodies — so they are tiny and "
+        "you can create them as often as you like.",
+    "对选中的一项": "For the selected item",
+    "这次改了什么？可空，比如：装完 Impact Pack":
+        "What did you change? Optional, e.g. installed Impact Pack",
+    "记录 pip 依赖清单 + 插件清单（只存清单，几 KB）":
+        "Save the pip dependency list + plugin list (lists only, a few KB)",
+    "记录当前插件的启停状态（只存清单，几 KB）":
+        "Save the current enabled/disabled state of plugins (lists only, a few KB)",
+    "按备份里的 pip 清单重装依赖（会联网下载，耗时较长）":
+        "Reinstall dependencies from the backup's pip list (network download, slow)",
+    "把插件启停状态切回快照那一刻（不删文件）":
+        "Switch the plugin enabled state back to that moment (deletes no files)",
+    "永久删除这一项清单，不可恢复":
+        "Permanently delete this list entry, cannot be undone",
+    "还没有备份或快照。改环境前先建一份，出问题能一键退回。":
+        "No backups or snapshots yet. Create one before changing the environment, "
+        "then you can roll back with one click.",
+    "永久删除，不可恢复。删掉的是清单，不影响已装的插件和依赖。":
+        "Permanently deleted, cannot be undone. Only the list is removed; "
+        "installed plugins and dependencies are untouched.",
+    "请先选中要删除的一行": "Select a row to delete first",
+    "删除失败：": "Delete failed: ",
+    # 列表「类型」列的值与弹窗正文里的类型词（2026-12-05 英文模式残留修复）
+    "备份": "Backup",
+    "快照": "Snapshot",
+    "目标不存在": "Target not found",
+    "名称非法": "Invalid name",
+    # 详情面板正文（2026-12-05 QA 复验：英文模式「英文标题 + 中文正文」混排）
+    # 纯标签 4 条 + %s 模板 1 条 + 整句 1 条，共 6 条
+    "创建": "Created",
+    "启用": "Enabled",
+    "禁用": "Disabled",
+    "无": "None",
+    "共 %s": "%s total",
+    # 三条是 tools.EVT_* 落盘枚举值（meta.json 里的 event 字段），只做显示翻译
+    "手动创建": "Created manually",
+    "插件安装前": "Before plugin install",
+    "工作流执行前": "Before workflow run",
+    # instance.read_comfyui_version 缺文件时的落盘返回值（meta.json 的 kernel 字段）
+    "未知（无 comfyui_version.py）": "Unknown (no comfyui_version.py)",
+    "<i>旧条目：创建于详情功能上线前，无环境清单记录。<br>"
+    "还原/回滚功能不受影响。</i>":
+        "<i>Legacy entry: created before the detail view shipped, so no "
+        "environment manifest was recorded.<br>"
+        "Restore/rollback still work normally.</i>",
+    "选中上方条目查看环境详情": "Select an item above to see environment details",
     "📦 依赖检测": "📦 Check packages",
     "➕ 安装新依赖": "➕ Install packages",
     "🔍 搜索已装依赖…": "🔍 Search installed packages…",

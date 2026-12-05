@@ -152,7 +152,7 @@ def _translate_tree(root, lang: str = EN) -> int:
     from PySide6.QtWidgets import (
         QLabel, QAbstractButton, QGroupBox, QLineEdit, QTabWidget,
         QTableWidget, QListWidget, QMainWindow, QDialog, QComboBox,
-        QPlainTextEdit,
+        QPlainTextEdit, QTextEdit,
     )
     n = 0
 
@@ -186,6 +186,14 @@ def _translate_tree(root, lang: str = EN) -> int:
     # 2026-11-25：QPlainTextEdit 的占位符（远程运维的启动/停止命令、请求头、请求体）。
     # 占位符只做显示、不参与任何取值判断，全量扫是安全的。
     for w in root.findChildren(QPlainTextEdit):
+        if w.placeholderText():
+            _set(w, "setPlaceholderText", w.placeholderText())
+    # 2026-12-05：QTextEdit / QTextBrowser 的**占位符**（QTextBrowser 是 QTextEdit 子类，
+    # 一次 findChildren(QTextEdit) 全覆盖）。以前这里没进白名单，快照页详情面板的
+    # 「选中上方条目查看环境详情…」在英文模式下永远不翻（QA 巡检抓到）。
+    # ⚠️ 只翻 placeholder、**绝不翻正文**：富文本控件装的是运行时内容
+    # （详情 HTML、AI 回复、日志），逐句翻译会误伤真实数据。
+    for w in root.findChildren(QTextEdit):
         if w.placeholderText():
             _set(w, "setPlaceholderText", w.placeholderText())
     # 2026-11-25：下拉项 —— **只翻显式登记过 i18n_items 的**（见模块 docstring）。

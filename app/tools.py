@@ -385,6 +385,29 @@ def _inst_dirname(comfyui_path: str) -> str:
     return f"{base}_{hashlib.md5(key.encode('utf-8')).hexdigest()[:8]}"
 
 
+def _safe_child(root: str, name: str) -> str:
+    """把 name 解析成 root 下的**直接子项**绝对路径；不合法返回空串。
+
+    删除是破坏性操作，路径必须自己算、不能信调用方：
+      · name 必须和 basename(name) 一致 —— 含 / \\ .. 的一律拒绝；
+      · realpath 之后再比 dirname：符号链接/大小写/`..` 折叠都被 realpath 抹平，
+        用 dirname(target) == realpath(root) 判断「是不是直接子项」，
+        比 startswith 可靠（startswith 会放过 `<root>_evil` 这种兄弟目录）。
+    白名单（必须出现在 list_* 返回值里）由调用方先校验，这里只管路径安全。
+    """
+    if not name or not root:
+        return ""
+    if os.path.basename(name) != name:      # 含路径分隔符 / 盘符
+        return ""
+    if name in (".", ".."):                 # 纯导航名
+        return ""
+    root_real = os.path.realpath(root)
+    target = os.path.realpath(os.path.join(root_real, name))
+    if os.path.dirname(target) != root_real:
+        return ""
+    return target
+
+
 class EnvBackup:
     """Python 环境（pip freeze）+ 插件清单快照的备份与还原"""
 
@@ -439,6 +462,44 @@ class EnvBackup:
         if not os.path.isdir(self.backup_dir):
             return []
         return sorted(os.listdir(self.backup_dir), reverse=True)
+
+    def size_of(self, name: str) -> int:
+        """备份所占字节数（目录递归求和）。只做 stat，不读 json —— 列表刷新用。"""
+        d = _safe_child(self.backup_dir, name)
+        if not d or not os.path.isdir(d):
+            return 0
+        total = 0
+        for base, _dirs, files in os.walk(d):
+            for f in files:
+                try:
+                    total += os.path.getsize(os.path.join(base, f))
+                except OSError:
+                    pass                            # 文件被占用/已删：跳过，不中断
+        return total
+
+    def delete(self, name: str, log=print) -> tuple:
+        """删除一项备份，返回 (ok, message)。
+
+        三重校验后才动手：① 必须在 list_backups() 里；② 名字必须是不含路径的单段名；
+        ③ realpath 后必须是 backup_dir 的直接子项。任何一步不过都返回 False，
+        且不碰磁盘 —— 删错一次就是用户环境没了，宁可保守。
+        """
+        if not name or name not in self.list_backups():
+            return False, "目标不存在"
+        path = _safe_child(self.backup_dir, name)
+        if not path:
+            return False, "名称非法"
+        if not os.path.exists(path):
+            return False, "目标不存在"
+        try:
+            if os.path.isdir(path):
+                shutil.rmtree(path)                 # 目录 + 内部全部文件
+            else:
+                os.remove(path)                     # 兜底：列表里混进的散文件
+        except OSError as e:
+            return False, f"删除失败：{e}"
+        log(f"已删除备份: {name}")
+        return True, name
 
     def load_meta(self, name: str) -> "dict | None":
         """读备份详情清单；旧备份（无 meta.json）返回 None"""
@@ -516,6 +577,32 @@ class Rescue:
     def list_snapshots(self) -> list:
         return sorted(os.listdir(self.snap_dir), reverse=True) \
             if os.path.isdir(self.snap_dir) else []
+
+    def size_of(self, name: str) -> int:
+        """快照文件字节数。只做 stat，不读 json —— 列表刷新用。"""
+        f = _safe_child(self.snap_dir, name)
+        if not f or not os.path.isfile(f):
+            return 0
+        try:
+            return os.path.getsize(f)
+        except OSError:
+            return 0
+
+    def delete(self, name: str, log=print) -> tuple:
+        """删除一个快照文件，返回 (ok, message)。校验口径与 EnvBackup.delete 一致。"""
+        if not name or name not in self.list_snapshots():
+            return False, "目标不存在"
+        path = _safe_child(self.snap_dir, name)
+        if not path:
+            return False, "名称非法"
+        if not os.path.isfile(path):
+            return False, "目标不存在"
+        try:
+            os.remove(path)                         # 快照是单文件，不做 rmtree
+        except OSError as e:
+            return False, f"删除失败：{e}"
+        log(f"已删除快照: {name}")
+        return True, name
 
     def load_meta(self, snap_name: str) -> "dict | None":
         """读快照详情。新格式 dict 原样返回；旧格式 list 包一层返回；

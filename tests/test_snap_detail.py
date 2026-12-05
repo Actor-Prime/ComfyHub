@@ -7,7 +7,7 @@
   3. Rescue.snapshot 新 dict 格式（event/plugins/workflows/models）
   4. Rescue.rollback 新旧格式兼容（旧 list 快照仍可回滚）
   5. sha256 缓存命中不重算
-  6. UI：3 列表格（含事件列）+ 详情面板 HTML 渲染
+  6. UI：4 列表格（类型/时间/备注/大小，事件移到详情面板）+ 详情面板 HTML 渲染
 
 约定：APPDATA 重定向到临时目录，不污染真机数据；pip/git 全 monkeypatch。
 """
@@ -189,13 +189,14 @@ check("旧格式 event 为空", (m or {}).get("event") == "")
 check("旧格式 plugins 可读",
       len((m or {}).get("plugins", [])) == 2, str((m or {}).get("plugins")))
 
-print("\n=== 8. UI（offscreen）：3 列 + 事件列 + 详情面板 ===")
+print("\n=== 8. UI（offscreen）：4 列（类型/时间/备注/大小）+ 详情面板 ===")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtCore import Qt                        # noqa: E402
 from PySide6.QtWidgets import QApplication          # noqa: E402
 
 qapp = QApplication(sys.argv[:1])
 from app.config import load_config                  # noqa: E402
-from app.ui.pages.env_page import EnvPage           # noqa: E402
+from app.ui.pages.env_page import EnvPage, _fmt_ts  # noqa: E402
 
 
 def pump(sec):
@@ -203,6 +204,12 @@ def pump(sec):
     while time.time() - t < sec:
         qapp.processEvents()
         time.sleep(0.02)
+
+
+def _rawname(row):
+    """列 1（时间）的 UserRole 存原始名称 —— 列表不再直接显示文件名"""
+    it = page.tb.item(row, 1)
+    return it.data(Qt.UserRole) if it is not None else None
 
 
 class StubWin:
@@ -218,27 +225,27 @@ class StubWin:
 page = EnvPage(load_config(), StubWin())
 page.show()
 pump(0.3)
-check("表格 3 列", page.tb.columnCount() == 3, str(page.tb.columnCount()))
-check("列头含 事件", page.tb.horizontalHeaderItem(1).text() == "事件",
-      page.tb.horizontalHeaderItem(1).text())
+check("表格 4 列", page.tb.columnCount() == 4, str(page.tb.columnCount()))
+heads = [page.tb.horizontalHeaderItem(i).text() for i in range(4)]
+check("列头 类型/时间/备注/大小", heads == ["类型", "时间", "备注", "大小"], str(heads))
 page._refresh_snapshots()
 pump(0.1)
 n = page.tb.rowCount()
 check("快照+备份均入表", n >= 2, f"rows={n}")
-# 找到 dict 格式快照行（事件列非 —）
-snap_row = -1
-bak_row = -1
-for i in range(n):
-    if page.tb.item(i, 0).text() == "快照" and page.tb.item(i, 1).text() != "—":
-        snap_row = i
-    if page.tb.item(i, 0).text() == "备份":
-        bak_row = i
-check("新快照行事件列=插件安装前",
-      snap_row >= 0 and page.tb.item(snap_row, 1).text() == "插件安装前",
+# 找到本次新建的 dict 格式快照行（原始名 = ts.json）与带备注的备份行
+snap_row = next((i for i in range(n) if _rawname(i) == ts + ".json"), -1)
+bak_row = next((i for i in range(n) if _rawname(i) == name), -1)
+check("快照行可定位（名称走 UserRole）", snap_row >= 0, str(snap_row))
+check("备份行可定位（名称走 UserRole）", bak_row >= 0, str(bak_row))
+check("时间列已格式化",
+      snap_row >= 0 and page.tb.item(snap_row, 1).text() == _fmt_ts(ts),
       page.tb.item(snap_row, 1).text() if snap_row >= 0 else "无行")
-check("备份行事件列=手动创建",
-      bak_row >= 0 and page.tb.item(bak_row, 1).text() == "手动创建",
-      page.tb.item(bak_row, 1).text() if bak_row >= 0 else "无行")
+check("备份行备注列=测试（不再挤在名称里）",
+      bak_row >= 0 and page.tb.item(bak_row, 2).text() == "测试",
+      page.tb.item(bak_row, 2).text() if bak_row >= 0 else "无行")
+check("大小列已填（B/KB/MB）",
+      bak_row >= 0 and page.tb.item(bak_row, 3).text().split(" ")[-1] in ("B", "KB", "MB", "GB"),
+      page.tb.item(bak_row, 3).text() if bak_row >= 0 else "无行")
 # 选中快照行 → 详情面板
 page.tb.selectRow(snap_row)
 pump(0.2)
@@ -247,10 +254,9 @@ check("详情含内核版本", "0.41.0" in html, html[:120])
 check("详情含插件名", "plugA" in html and "plugB" in html)
 check("详情含工作流", "wf1.json" in html and "sub/wf2.json" in html)
 check("详情含模型哈希前缀", sha1[:16] in html, sha1[:16])
-check("详情含事件", "插件安装前" in html)
+check("详情含事件（事件已从列表移到详情）", "插件安装前" in html)
 # 选中旧 list 快照行 → 详情容错
-old_row = next((i for i in range(n)
-                if page.tb.item(i, 2).text() == "old_list.json"), -1)
+old_row = next((i for i in range(n) if _rawname(i) == "old_list.json"), -1)
 if old_row >= 0:
     page.tb.selectRow(old_row)
     pump(0.2)

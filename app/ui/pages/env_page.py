@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QHeaderView, QMessageBox, QPlainTextEdit,
     QTabWidget, QFrame, QLineEdit, QFileDialog, QDialog, QCheckBox,
     QProgressBar, QVBoxLayout,
-    QScrollArea, QComboBox, QTextBrowser,
+    QScrollArea, QComboBox, QTextBrowser, QSizePolicy,
 )
 
 from app import plugin_deps
@@ -19,7 +19,7 @@ from app import dl_progress          # 进度行 → 命令行式单行进度条
 from app import env_probe            # 加速后端（CUDA / ROCm）判定与文案（纯函数）
 from app.dl_control import DownloadControl   # 修复窗口的暂停 / 取消信号
 from app.ui.pages.comfyui_page import _FlowBox
-from app.i18n import T
+from app.i18n import T, get_lang
 from app.tools import EnvBackup, Rescue
 from app.bootstrap import find_git
 from app.winsub import run as sub_run
@@ -570,6 +570,7 @@ class EnvPage(QWidget):
         self._ctl = None        # 本次修复的暂停/取消信号（DownloadControl）
         self._paused = False    # 上次修复是「暂停」而非失败：入口按钮变成「继续修复」
         self._last_fix = (None, "")     # (检测项索引, 修复类型)，供继续修复用
+        self._filling = False           # 列表填充中：抑制 selectionChanged 回调
         self._build()
 
     def _inst(self):
@@ -968,49 +969,109 @@ class EnvPage(QWidget):
 
     # ---------- 快照 / 备份 ----------
     def _tab_snapshot(self):
+        """快照 / 备份页（2026-12-05 按客户反馈重做）
+
+        客户原话「这个界面没用懂，而且没有删除的按钮」，所以这次改三件事：
+          1. 顶部一条说明，把「环境备份」和「救援快照」的差别写在脸上；
+          2. 创建区 / 操作区分成两行，破坏性按钮（还原/回滚/删除）单独一行且**按选中类型启用**，
+             未选中时是灰的 —— 以前点了只弹「请选择一个[备份]行」，等于没反馈；
+          3. 表格改 4 列（类型/时间/备注/大小），时间戳翻译成人能读的时间，并补上「删除」。
+        原始名称不参与显示，统一存在时间列的 UserRole 里（还原/回滚/删除都读它，
+        绝不靠显示文本反推 —— 备注里带下划线也不会解析错）。
+        """
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(22, 18, 22, 18)
         v.setSpacing(10)
+
+        # ① 概念说明条（灰色小字，允许换行；不挤压下方表格的 stretch）
+        hint = QLabel(
+            "环境备份 = 一份 pip 依赖清单 + 插件清单，用来按原版本重装依赖（重装耗时较长）。\n"
+            "救援快照 = 当前插件的启停状态，回滚只切换启停，不删除任何插件文件。\n"
+            "两类都只存清单，不复制模型和插件本体，所以体积很小、可以随便建。")
+        hint.setObjectName("SnapHint")
+        hint.setWordWrap(True)
+        v.addWidget(hint)
+
+        # ② 创建区：备注 + 两个「只记录、不破坏」的按钮
         bar = QHBoxLayout()
         bar.setSpacing(8)
         self.ed_label = QLineEdit()
-        self.ed_label.setPlaceholderText("快照/备份备注（可空）")
-        self.ed_label.setMaximumWidth(320)
+        self.ed_label.setPlaceholderText("这次改了什么？可空，比如：装完 Impact Pack")
+        self.ed_label.setMinimumWidth(300)
+        self.ed_label.setMaximumWidth(360)
         b_backup = QPushButton("创建环境备份")
         b_backup.setProperty("accent", True)
+        b_backup.setToolTip("记录 pip 依赖清单 + 插件清单（只存清单，几 KB）")
         b_backup.clicked.connect(self._create_backup)
         b_snap = QPushButton("创建救援快照")
+        b_snap.setToolTip("记录当前插件的启停状态（只存清单，几 KB）")
         b_snap.clicked.connect(self._snapshot)
-        b_restore = QPushButton("还原选中备份")
-        b_restore.setProperty("danger", True)
-        b_restore.clicked.connect(self._restore)
-        b_rb = QPushButton("回滚选中快照")
-        b_rb.setProperty("danger", True)
-        b_rb.clicked.connect(self._rollback)
+        # 输入框有 maximumWidth，多出来的宽度会被「可增长」的按钮平分 →
+        # 两个按钮各变成 357px 的巨型色块（离屏截图实测）。钉死成自然宽度。
+        for _b in (b_backup, b_snap):
+            _b.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         bar.addWidget(self.ed_label, 0)
         bar.addWidget(b_backup)
         bar.addWidget(b_snap)
-        # 破坏性操作（还原/回滚）与创建操作拉开距离，避免 4 个彩色按钮连成一排误点
-        bar.addSpacing(14)
-        bar.addWidget(b_restore)
-        bar.addWidget(b_rb)
         bar.addStretch(1)
         v.addLayout(bar)
 
-        self.tb = QTableWidget(0, 3)
-        self.tb.setHorizontalHeaderLabels(["类型", "事件", "名称（时间_备注）"])
-        self.tb.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        # ③ 操作区：全部作用于「选中的一项」，未选中时禁用（不再点了才弹提示）
+        ops = QHBoxLayout()
+        ops.setSpacing(8)
+        lb_ops = QLabel("对选中的一项")
+        lb_ops.setStyleSheet("color:#7d8797;")
+        self.b_restore = QPushButton("还原选中备份")
+        self.b_restore.setProperty("danger", True)
+        self.b_restore.setToolTip("按备份里的 pip 清单重装依赖（会联网下载，耗时较长）")
+        self.b_restore.clicked.connect(self._restore)
+        self.b_rb = QPushButton("回滚选中快照")
+        self.b_rb.setProperty("danger", True)
+        self.b_rb.setToolTip("把插件启停状态切回快照那一刻（不删文件）")
+        self.b_rb.clicked.connect(self._rollback)
+        self.b_delete = QPushButton("删除选中")
+        self.b_delete.setProperty("danger", True)
+        self.b_delete.setToolTip("永久删除这一项清单，不可恢复")
+        self.b_delete.clicked.connect(self._delete_snapshot)
+        ops.addWidget(lb_ops)
+        ops.addWidget(self.b_restore)
+        ops.addWidget(self.b_rb)
+        ops.addWidget(self.b_delete)
+        ops.addStretch(1)
+        v.addLayout(ops)
+
+        # ④ 空态提示：常驻控件，按有无条目 show/hide（比弹窗友好，也不会挡住表格）
+        self.lb_empty = QLabel("还没有备份或快照。改环境前先建一份，出问题能一键退回。")
+        self.lb_empty.setObjectName("SnapEmpty")
+        self.lb_empty.setWordWrap(True)
+        v.addWidget(self.lb_empty)
+
+        # ⑤ 列表：类型 / 时间 / 备注 / 大小（原始名称 → 时间列 UserRole）
+        self.tb = QTableWidget(0, 4)
+        self.tb.setHorizontalHeaderLabels(["类型", "时间", "备注", "大小"])
+        hh = self.tb.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.Fixed)
+        hh.setSectionResizeMode(1, QHeaderView.Fixed)
+        hh.setSectionResizeMode(2, QHeaderView.Stretch)
+        hh.setSectionResizeMode(3, QHeaderView.Fixed)
+        self.tb.setColumnWidth(0, 60)
+        self.tb.setColumnWidth(1, 160)
+        self.tb.setColumnWidth(3, 90)
         self.tb.setSelectionBehavior(QTableWidget.SelectRows)
+        self.tb.setSelectionMode(QTableWidget.SingleSelection)
         self.tb.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.tb.itemSelectionChanged.connect(self._show_detail)
-        v.addWidget(card_table(self.tb), 1)
+        self.tb.itemSelectionChanged.connect(self._on_sel_changed)
+        v.addWidget(card_table(self.tb), 2)
 
         # 详情面板：选中行 → 展示事件 / 内核 / 插件版本 / 工作流 / 模型哈希
         self.detail = QTextBrowser()
         self.detail.setObjectName("SnapDetail")
         self.detail.setOpenExternalLinks(False)
-        self.detail.setPlaceholderText("选中上方条目查看环境详情（内核/插件/工作流/模型哈希）")
+        # 空态文案**只在这一处**：无选中时 _show_detail() 清空文档，
+        # 由 placeholder 兜底显示（以前两处各写一句，i18n 只翻一处就露中文）
+        self.detail.setPlaceholderText(
+            T("选中上方条目查看环境详情（内核/插件/工作流/模型哈希）"))
         self.detail.setMaximumHeight(190)
         v.addWidget(self.detail)
 
@@ -1019,50 +1080,103 @@ class EnvPage(QWidget):
         self.log.setObjectName("LogConsole")
         self.sig_log.connect(self.log.appendPlainText)
         v.addWidget(self.log, 1)
+        self._update_actions()      # 初始无选中 → 三个操作按钮全灰
         return w
 
     def _log(self, m):
         self.sig_log.emit(str(m))
 
     def _refresh_snapshots(self):
+        """重建列表：类型 / 时间 / 备注 / 大小。
+
+        名称与类型都塞进 UserRole：显示文本会被 i18n 与备注改写，反推必错。
+        次数多也不读 meta.json（列表只看 stat 出来的大小），刷新是毫秒级。
+        """
         inst = self._inst()
-        if not inst:
-            self.tb.setRowCount(0)
-            return
+        rows = []
+        if inst:
+            try:
+                bk = EnvBackup(inst["comfyui_path"], inst["python_path"])
+                rs = Rescue(inst["comfyui_path"])
+                for x in bk.list_backups():
+                    rows.append(("备份", x, bk.size_of(x)))
+                for x in rs.list_snapshots():
+                    rows.append(("快照", x, rs.size_of(x)))
+            except Exception:                       # noqa: BLE001
+                rows = []                           # 目录不可读：当空列表，不弹窗打断
+        self._filling = True                        # 填表期间抑制 selection 回调
         try:
-            bk = EnvBackup(inst["comfyui_path"], inst["python_path"])
-            rs = Rescue(inst["comfyui_path"])
-            # (类型, 名称, 事件) —— 事件从 meta 读，旧条目显示 —
-            items = []
-            for x in bk.list_backups():
-                meta = bk.load_meta(x)
-                items.append(("备份", x, (meta or {}).get("event") or "—"))
-            for x in rs.list_snapshots():
-                meta = rs.load_meta(x)
-                items.append(("快照", x, (meta or {}).get("event") or "—"))
-        except Exception:
-            items = []
-        self.tb.setRowCount(len(items))
-        for i, (kind, name, event) in enumerate(items):
-            self.tb.setItem(i, 0, QTableWidgetItem(kind))
-            self.tb.setItem(i, 1, QTableWidgetItem(event))
-            self.tb.setItem(i, 2, QTableWidgetItem(name))
+            self.tb.clearSelection()
+            self.tb.setCurrentCell(-1, -1)
+            self.tb.setRowCount(len(rows))
+            for i, (kind, name, size) in enumerate(rows):
+                # 显示文本走 T()（英文界面不能露「备份/快照」），
+                # UserRole 里存**中文** kind —— _row_info 优先读它，比较逻辑不受语言影响
+                it_kind = QTableWidgetItem(T(kind))
+                it_kind.setData(Qt.UserRole, kind)
+                it_time = QTableWidgetItem(_fmt_ts(name))
+                it_time.setData(Qt.UserRole, name)  # 原始名称：还原/回滚/删除的唯一来源
+                it_note = QTableWidgetItem(_note_of(name))
+                it_size = QTableWidgetItem(_fmt_size(size))
+                it_size.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.tb.setItem(i, 0, it_kind)
+                self.tb.setItem(i, 1, it_time)
+                self.tb.setItem(i, 2, it_note)
+                self.tb.setItem(i, 3, it_size)
+        finally:
+            self._filling = False
+        self._sync_empty(len(rows))
         self._show_detail()
+        self._update_actions()
+
+    def _sync_empty(self, n: int = -1):
+        """空态提示条：0 条才显示"""
+        if n < 0:
+            n = self.tb.rowCount()
+        self.lb_empty.setVisible(n == 0)
+
+    def _row_info(self, row: int):
+        """(类型, 原始名称)；无选中 / 行数据缺失返回 (None, None)"""
+        if row is None or row < 0 or row >= self.tb.rowCount():
+            return None, None
+        it_kind = self.tb.item(row, 0)
+        it_name = self.tb.item(row, 1)
+        if it_kind is None or it_name is None:
+            return None, None
+        kind = it_kind.data(Qt.UserRole) or it_kind.text()
+        name = it_name.data(Qt.UserRole)
+        if not kind or not name:
+            return None, None
+        return kind, name
 
     def _selected(self, kind):
-        row = self.tb.currentRow()
-        if row < 0 or self.tb.item(row, 0).text() != kind:
-            return None
-        return self.tb.item(row, 2).text()
+        k, name = self._row_info(self.tb.currentRow())
+        return name if (name and k == kind) else None
+
+    def _on_sel_changed(self):
+        """选中行变化：详情面板 + 操作按钮启用态一起刷新"""
+        if getattr(self, "_filling", False):
+            return
+        self._show_detail()
+        self._update_actions()
+
+    def _update_actions(self):
+        """按选中行类型决定按钮可用性：
+        备份 → 还原 / 删除；快照 → 回滚 / 删除；没选中 → 全禁用。"""
+        kind, name = self._row_info(self.tb.currentRow())
+        has = bool(name)
+        self.b_restore.setEnabled(has and kind == "备份")
+        self.b_rb.setEnabled(has and kind == "快照")
+        self.b_delete.setEnabled(has)
 
     def _show_detail(self):
         """选中行 → 下方详情面板（内核版本/插件版本/工作流/模型哈希）"""
-        row = self.tb.currentRow()
-        if row < 0:
-            self.detail.setHtml("<i>选中上方条目查看环境详情</i>")
+        kind, name = self._row_info(self.tb.currentRow())
+        if not name:
+            # 清空文档让 placeholder 显示：空态文案只维护一份（上面 setPlaceholderText 那处），
+            # 这里再写一句中文 HTML 的话，英文模式就会漏翻（QA 巡检抓到过）。
+            self.detail.setHtml("")
             return
-        kind = self.tb.item(row, 0).text()
-        name = self.tb.item(row, 2).text()
         inst = self._inst()
         if not inst:
             return
@@ -1072,7 +1186,7 @@ class EnvPage(QWidget):
                                  inst["python_path"]).load_meta(name)
             else:
                 meta = Rescue(inst["comfyui_path"]).load_meta(name)
-        except Exception as e:
+        except Exception as e:                      # noqa: BLE001
             self.detail.setHtml(f"<i>读取详情失败: {e}</i>")
             return
         self.detail.setHtml(_render_meta(kind, name, meta))
@@ -1135,6 +1249,68 @@ class EnvPage(QWidget):
         ok, msg = Rescue(inst["comfyui_path"]).rollback(name, log=self._log)
         self._log(f"回滚{'完成' if ok else '失败'}: {msg}")
         self._refresh_snapshots()
+
+    # ---- 删除（2026-12-05 新增：客户反馈「没有删除的按钮」）----
+    def _confirm_delete(self, kind: str, when: str, size: str) -> bool:
+        """删除二次确认；默认按钮固定为「取消」——回车不该删掉任何东西。
+
+        正文给出类型 / 友好时间 / 大小，并说明删的只是清单：
+        用户最怕的是「点删除会不会把我的插件和依赖也弄没」。
+        """
+        box = QMessageBox(QMessageBox.Question, T("删除"),
+                          _kv(kind, when),
+                          QMessageBox.Yes | QMessageBox.No, self)
+        box.setInformativeText(
+            _kv("大小", size) + "\n\n" +
+            T("永久删除，不可恢复。删掉的是清单，不影响已装的插件和依赖。"))
+        b_yes = box.button(QMessageBox.Yes)
+        b_no = box.button(QMessageBox.No)
+        if b_yes is not None:
+            b_yes.setText(T("删除"))
+        if b_no is not None:
+            b_no.setText(T("取消"))
+        box.setDefaultButton(QMessageBox.No)
+        box.exec()
+        return box.standardButton(box.clickedButton()) == QMessageBox.Yes
+
+    def _delete_snapshot(self):
+        """删除选中的那一项（只删一项，永远不提供「清空全部」）"""
+        inst = self._inst()
+        if not inst:
+            return
+        row = self.tb.currentRow()
+        kind, name = self._row_info(row)
+        if not name:
+            QMessageBox.information(self, "ComfyHub", T("请先选中要删除的一行"))
+            return
+        it_time = self.tb.item(row, 1)
+        it_size = self.tb.item(row, 3)
+        when = it_time.text() if it_time is not None else name
+        size = it_size.text() if it_size is not None else "—"
+        if not self._confirm_delete(kind, when, size):
+            return
+        try:
+            if kind == "备份":
+                ok, msg = EnvBackup(inst["comfyui_path"],
+                                    inst["python_path"]).delete(name,
+                                                                log=self._log)
+            else:
+                ok, msg = Rescue(inst["comfyui_path"]).delete(name, log=self._log)
+        except Exception as e:                      # noqa: BLE001
+            ok, msg = False, str(e)
+        if not ok:
+            # 列表先对齐一次：删除失败最常见的原因是「别人已经删掉了」
+            self._refresh_snapshots()
+            # delete() 的失败原因可能是「删除失败：<系统异常>」（已带前缀）或
+            # 「目标不存在/名称非法」（无前缀）。先剥前缀再拼，既避免
+            # 「删除失败：删除失败：…」的双前缀，也能让前缀跟着语言走。
+            reason = str(msg or "")
+            pre = "删除失败："
+            if reason.startswith(pre):
+                reason = reason[len(pre):]
+            QMessageBox.warning(self, "ComfyHub", T(pre) + T(reason))
+            return
+        self._refresh_snapshots()                   # delete() 已 log「已删除…」
 
 
 
@@ -2035,46 +2211,155 @@ class _RunTask(_QThread):
 
 
 # ---------- 详情渲染（备份/快照共用） ----------
+# 备份名 `YYYYMMDD_HHMMSS[_备注]`、快照名 `YYYYMMDD_HHMMSS.json`（这是落盘规则，
+# 不能改：老数据要能继续读）。列表里只把时间戳「翻译」成人能读的形式。
+_TS_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})")
+
+
+def _sep() -> str:
+    """「标签：值」之间的分隔符：中文全角「：」/ 英文半角 ": "。
+
+    英文界面不能出现全角标点（也不该出现全角空格），标点同样要跟着语言走。
+    """
+    return "：" if get_lang() != "en" else ": "
+
+
+def _kv(key: str, value: str) -> str:
+    """「标签：值」按当前语言拼（中文全角「：」/ 英文半角 ": "）。
+
+    弹窗正文里的「备份：2026-11-08 16:15:29」「大小：3.4 MB」是动态串，
+    整句查表永远查不到，只能把**标签**和**分隔符**分别本地化；
+    否则英文界面会留下 `Size：3.4 MB` 这种混排（2026-12-05 QA 验收发现）。
+    """
+    return f"{T(key)}{_sep()}{value}"
+
+
+def _count_label(key: str, n: int, extra: str = "") -> str:
+    """「插件（3）」「模型（3，共 2.1 MB）」这类计数标题。
+
+    中文用全角括号 + 全角逗号，英文用半角括号 + ", "——
+    英文里出现「（3）」这种全角括号是明显的残留（2026-12-05 QA 验收）。
+    """
+    if get_lang() == "en":
+        body = f"{n}, {extra}" if extra else str(n)
+        return f"{T(key)} ({body})"
+    body = f"{n}，{extra}" if extra else str(n)
+    return f"{T(key)}（{body}）"
+
+
+def _fmt_ts(name: str) -> str:
+    """`20261108_161529` → `2026-11-08 16:15:29`。
+
+    解析失败（手工建的目录、老命名、空名）原样返回，绝不因为一个怪名字让整页刷新炸掉。
+    """
+    s = name or ""
+    m = _TS_RE.match(s)
+    if not m:
+        return s
+    y, mo, d, h, mi, sec = m.groups()
+    try:
+        if not (1 <= int(mo) <= 12 and 1 <= int(d) <= 31
+                and int(h) <= 23 and int(mi) <= 59 and int(sec) <= 59):
+            return s                            # 20261399_999999 这种：原样显示
+    except ValueError:
+        return s
+    return f"{y}-{mo}-{d} {h}:{mi}:{sec}"
+
+
+def _note_of(name: str) -> str:
+    """名称里的用户备注 = 时间戳之后的部分（没有则 `—`）。
+
+    不能简单地取「第一个 _ 之后」：`20261108_161529` 里日期与时间之间也有下划线，
+    那样会把 `161529` 当成备注。先剥时间戳前缀，再**只**剥「快照文件名」的
+    `.json` 后缀 —— 判断条件是前缀剥完只剩 `.json` 本身。
+    否则用户自己写的备注 `_v1.json` 会丢掉后缀变成 `v1`（2026-12-05 QA 验收发现）。
+    """
+    s = name or ""
+    m = _TS_RE.match(s)
+    rest = s[m.end():] if m else s
+    rest = rest.lstrip("_")
+    if m and rest.lower() == ".json":           # 纯时间戳快照文件：后缀属于文件名
+        rest = ""
+    elif not m and rest.lower().endswith(".json"):   # 无时间戳的手工文件：兜底剥后缀
+        rest = rest[:-len(".json")]
+    rest = rest.strip()
+    return rest or "—"
+
+
 def _fmt_size(n):
+    """字节数 → 人读的大小。**小于 1KB 要显示 B**：
+
+    以前一律走 `n/1024:.0f KB`，502 字节的备份会显示「0 KB」，
+    删除确认框里等于告诉用户「这是空的」（2026-12-05 QA 验收发现）。
+    """
+    try:
+        n = max(int(n or 0), 0)
+    except (TypeError, ValueError):
+        n = 0
     if n >= 1024 ** 3:
         return f"{n / 1024 ** 3:.2f} GB"
     if n >= 1024 ** 2:
         return f"{n / 1024 ** 2:.1f} MB"
-    return f"{max(n, 0) / 1024:.0f} KB"
+    if n >= 1024:
+        return f"{n / 1024:.0f} KB"
+    return f"{n} B"
+
+
+# 旧备份/快照（详情功能上线前创建）的说明整句：整段当一个词条，
+# 不拆成碎片 —— 拆了以后英文语序没法拼（2026-12-05 QA 复验要求）
+_OLD_ENTRY_HTML = ("<i>旧条目：创建于详情功能上线前，无环境清单记录。<br>"
+                   "还原/回滚功能不受影响。</i>")
 
 
 def _render_meta(kind: str, name: str, meta: "dict | None") -> str:
-    """把环境清单 dict 渲染成详情面板 HTML"""
+    """把环境清单 dict 渲染成详情面板 HTML
+
+    两处取舍（2026-12-05）：
+      1. kind 传进来是**中文**（调用方逻辑用它比较），标题处走 T()：
+         英文界面下顶行不能只剩「备份」两个字。
+      2. 标题里的 name 用**原始名称**（`20261205_234328_装完 Impact Pack`），
+         不换成友好时间 —— 详情面板是排障视图，要能和磁盘上的目录名对上，
+         换成 `2026-12-05 23:43:28` 反而没法反查。
+    """
+    title = f"{T(kind)} {name}"
     if not meta:
-        return (f"<b>{kind} {name}</b><br>"
-                "<i>旧条目：创建于详情功能上线前，无环境清单记录。<br>"
-                "还原/回滚功能不受影响。</i>")
+        return f"<b>{title}</b><br>" + T(_OLD_ENTRY_HTML)
     from html import escape as esc
-    parts = [f"<b>{esc(kind)} {esc(name)}</b>"]
+    parts = [f"<b>{esc(title)}</b>"]
     ev = meta.get("event") or "—"
     created = meta.get("created") or ""
-    parts.append(f"事件：<b>{esc(ev)}</b>" + (f"　创建：{esc(created)}" if created else ""))
+    # 事件值是 meta.json 里的系统枚举（tools.EVT_MANUAL / EVT_BEFORE_PLUGIN_INSTALL /
+    # EVT_BEFORE_WORKFLOW_RUN），落盘是中文；显示时翻译，落盘不动（元数据格式不能改）。
+    ev = T(ev) if isinstance(ev, str) else ev
+    # 「事件：x　创建：y」：中文用全角空格分隔，英文用 " · "（全角空格也是全角标点）
+    join = "　" if get_lang() != "en" else "  ·  "
+    parts.append(_kv("事件", f"<b>{esc(ev)}</b>")
+                 + (f"{join}{_kv('创建', esc(created))}" if created else ""))
     k = meta.get("kernel") or "?"
-    parts.append(f"内核版本：<b>{esc(str(k))}</b>")
+    # kernel 也是落盘值：instance.read_comfyui_version 在缺 comfyui_version.py 时
+    # 返回中文「未知（无 comfyui_version.py）」，显示时翻译，落盘不动。
+    parts.append(_kv("内核版本", f"<b>{esc(T(str(k)))}</b>"))
     # 插件
     plugs = meta.get("plugins") or []
     if plugs:
         rows = "".join(
             f"<tr><td>{esc(str(p.get('name', '?')))}</td>"
             f"<td>{esc(str(p.get('version') or '—'))}</td>"
-            f"<td>{'✔ 启用' if p.get('enabled') else '✘ 禁用'}</td></tr>"
+            f"<td>{'✔ ' + T('启用') if p.get('enabled') else '✘ ' + T('禁用')}</td></tr>"
             for p in plugs)
-        parts.append(f"插件（{len(plugs)}）："
+        parts.append(f"{_count_label('插件', len(plugs))}{_sep()}"
                      f"<table cellspacing='0' width='100%'>{rows}</table>")
     else:
-        parts.append("插件：无")
+        parts.append(_kv("插件", T("无")))
     # 工作流
     wfs = meta.get("workflows") or []
     if wfs:
-        parts.append(f"工作流（{len(wfs)}）：" +
-                     "、".join(esc(w) for w in wfs))
+        # 顿号也是全角标点：英文改半角逗号 + 空格
+        list_join = "、" if get_lang() != "en" else ", "
+        parts.append(f"{_count_label('工作流', len(wfs))}{_sep()}" +
+                     list_join.join(esc(w) for w in wfs))
     else:
-        parts.append("工作流：无")
+        parts.append(_kv("工作流", T("无")))
     # 模型 + 哈希
     models = meta.get("models") or []
     if models:
@@ -2084,8 +2369,11 @@ def _render_meta(kind: str, name: str, meta: "dict | None") -> str:
             f"<td>{_fmt_size(m.get('size', 0))}</td>"
             f"<td style='font-size:11px'>{esc(str(m.get('sha256', ''))[:16])}…</td></tr>"
             for m in models)
-        parts.append(f"模型（{len(models)}，共 {_fmt_size(total)}）："
-                     f"<table cellspacing='0' width='100%'>{rows}</table>")
+        # 「共 2.1 MB」整段走词条：英文是 "%s total"（语序相反），
+        # 纯标签查表拼不出来，用 %s 模板键（词表里已有 `T("本地 · %s") % name` 的同类写法）
+        total_s = _fmt_size(total)
+        parts.append(f"{_count_label('模型', len(models), T('共 %s') % total_s)}"
+                     f"{_sep()}<table cellspacing='0' width='100%'>{rows}</table>")
     else:
-        parts.append("模型：无")
+        parts.append(_kv("模型", T("无")))
     return "<br>".join(parts)

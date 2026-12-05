@@ -389,6 +389,20 @@ QProgressBar#StatBar::chunk { background: #4c8dff; border-radius: 3px; }
 QProgressBar#StatBar[warn="true"]::chunk { background: #e8a33d; }
 QProgressBar#StatBar[full="true"]::chunk { background: #f0616d; }
 
+/* ===== 快照 / 备份页（2026-12-05 客户反馈「界面没用懂」）=====
+   顶部说明条：三行灰字常驻，把「环境备份 vs 救援快照」的差别直接写在界面上。
+   用底色+细边框圈住，避免和按钮抢视线；字号比正文小一档。 */
+#SnapHint {
+    color: #8c9aab;
+    background: #1e242d;
+    border: 1px solid #2c3442;
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 12px;
+}
+/* 空态提示：只在一条都没有时出现（有内容时由代码 hide） */
+#SnapEmpty { color: #7d8797; font-size: 12px; background: transparent; }
+
 /* ===== 日志 ===== */
 #LogConsole {
     background: #0f1216;

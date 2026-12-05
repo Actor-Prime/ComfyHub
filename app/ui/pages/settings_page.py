@@ -691,6 +691,9 @@ class SettingsPage(QWidget):
         # 默认就填好一份可用的设定（不留空），用户想改再改，改坏了能一键恢复
         from app.ai_persona import DEFAULT_PERSONA, resolve as _resolve_persona
         self.ed_ai_persona = QPlainTextEdit()
+        # 稳定锚点（2026-12-05）：这 8 行是给模型的中文指令，i18n 巡检要按
+        # objectName 整控件跳过，没有锚点只能靠文案猜
+        self.ed_ai_persona.setObjectName("AiPersona")
         self.ed_ai_persona.setPlainText(_resolve_persona(str(st.get("ai_persona") or "")))
         self.ed_ai_persona.setFixedHeight(118)
         self.ed_ai_persona.setToolTip(
