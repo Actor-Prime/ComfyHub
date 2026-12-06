@@ -39,8 +39,12 @@ def _token():
 
 def _req(url, data=None, method=None, headers=None):
     req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+    # 上传附件走 POST 时 60 秒必超时（2026-12-06：59MB 便携包连续两次
+    # `write operation timed out`，只能另写临时脚本用长超时补传）。
+    # 附件上传给 600 秒，普通查询仍用 60 秒；可用 GITEE_TIMEOUT 环境变量覆盖。
+    timeout = int(os.environ.get("GITEE_TIMEOUT", "600" if data else "60"))
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             body = r.read()
             return r.status, json.loads(body) if body else None
     except urllib.error.HTTPError as e:

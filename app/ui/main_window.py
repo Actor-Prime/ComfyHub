@@ -10,7 +10,7 @@ from app.ui.nav import NAV
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QListWidget,
     QListWidgetItem, QStackedWidget, QLabel, QMessageBox, QComboBox,
-    QPushButton, QFrame, QDialog,
+    QPushButton, QFrame, QDialog, QApplication,
 )
 
 from app.config import load_config, save_config
@@ -206,6 +206,7 @@ class MainWindow(QMainWindow):
         self._nav_guard_off = False  # 主窗自己跳页时关掉切页拦截（不然会自己拦自己）
         self._nav_pending = None     # 已收到、还没处理的切页请求行（延迟到下一轮事件循环）
         self._nav_flushing = False   # 延迟处理已排队/正在执行（防重入，也防叠第二个拦截框）
+        self._closing = False        # 正在退出（worker 回调别再来改界面/弹框）
         self._gpu_monitor = None     # 显卡监控栏（0.8.42 T02）：Tool 顶层窗，退出必须显式关
 
         central = _Backdrop()
@@ -670,6 +671,99 @@ class MainWindow(QMainWindow):
                     w.wait(5000)
             except Exception:
                 pass
+
+    # ---------- 退出收尾（2026-12-06 客户报「关窗闪退」）----------
+    def _live_threads(self) -> list:
+        """收集所有还在跑的 QThread
+
+        **不能用 `app.findChildren(QThread)`**：本项目的 worker 几乎都是
+        `_ListWorker()` / `_RunTask()` 这种无父对象创建的 QThread，不在任何
+        QObject 的 children 里，findChildren 一个都找不到（这条坑是测试
+        `test_exit_threads` 的 A3 抓出来的：返回 0 个、线程照旧在跑）。
+
+        所以两路收：
+          1. UI 树上的对象属性（页面把 worker 存成 `self._task` / `self._list_worker`）；
+          2. `gc.get_objects()` 兜底，覆盖没挂到任何属性上的游离线程。
+        已销毁的 C++ 对象访问 isRunning 会抛 RuntimeError，逐个吞掉。
+        """
+        from PySide6.QtCore import QObject, QThread
+        seen = {}
+        roots = [self] + list(self.findChildren(QObject))
+        for obj in roots:
+            for v in list(getattr(obj, "__dict__", {}).values()):
+                if isinstance(v, QThread):
+                    try:
+                        if v.isRunning():
+                            seen[id(v)] = v
+                    except RuntimeError:
+                        pass
+        try:
+            import gc
+            for o in gc.get_objects():
+                if isinstance(o, QThread):
+                    try:
+                        if o.isRunning():
+                            seen[id(o)] = o
+                    except RuntimeError:
+                        pass
+        except Exception:                  # noqa: BLE001 - 兜底失败不影响主流程
+            pass
+        return list(seen.values())
+
+    def _drain_workers(self, wait_ms: int = 3000) -> int:
+        """退出前把还在跑的 QThread 收干净
+
+        closeEvent 原本只收 `_stop_watchers`（任务监听线程），各页的队列型 worker
+        没人管：模型库/插件的 `_ListWorker`、备份快照的 `_RunTask`、环境检测的
+        `DetectWorker`。用户点了「刷新列表」「创建备份」后马上关窗，QThread 对象
+        随窗口析构时线程还在跑，Qt 会直接 abort —— Windows 事件日志里是
+        `ComfyHub.exe / Qt6Core.dll / 0xc0000409`，同时 crash.log 有
+        `QThread: Destroyed while thread '' is still running`（2026-12-05 22:37 实测）。
+
+        顺序：requestInterruption → quit()（事件循环型线程）→ stop()（本项目
+        worker 的约定方法）→ 共用一个总 deadline 等待 → 仍不退的才 terminate 兜底。
+        共用 deadline 而不是每个都 wait(wait_ms)，避免 N 个线程把退出拖成 N 倍。
+        返回收掉的线程数（供测试断言）。
+        """
+        app = QApplication.instance()
+        if app is None:
+            return 0
+        alive = self._live_threads()
+        if not alive:
+            return 0
+        for w in alive:
+            for call in ("requestInterruption", "quit", "stop"):
+                fn = getattr(w, call, None)
+                if callable(fn):
+                    try:
+                        fn()
+                    except Exception:      # noqa: BLE001 - 收尾阶段不允许抛
+                        pass
+        deadline = _time.monotonic() + max(0, int(wait_ms)) / 1000.0
+        for w in alive:
+            left = max(0, int((deadline - _time.monotonic()) * 1000))
+            try:
+                if w.isRunning():
+                    w.wait(left)
+            except Exception:              # noqa: BLE001
+                pass
+        forced = 0
+        for w in alive:
+            try:
+                if w.isRunning():
+                    forced += 1
+                    w.terminate()
+                    w.wait(500)
+            except Exception:              # noqa: BLE001
+                pass
+        if forced:
+            try:
+                from app.log import log_info
+                log_info("退出时 %d 个后台线程未在 %dms 内结束，已强制终止"
+                         % (forced, wait_ms))
+            except Exception:              # noqa: BLE001
+                pass
+        return len(alive)
 
     # ---------- 隧道（2026-12-01，0.8.40 T06）----------
     def _inst_by_id(self, iid: str):
@@ -1874,4 +1968,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self._stop_watchers()   # 任务监听线程统一退出（2026-11-02 线程化后必须收）
+        # 队列型 worker 兜底收尾（2026-12-06 客户报「关窗闪退」：Qt6Core 0xc0000409）
+        self._closing = True
+        self._drain_workers()
         event.accept()

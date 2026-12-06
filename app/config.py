@@ -1,4 +1,4 @@
-APP_VERSION = "0.8.51"
+APP_VERSION = "0.8.52"
 
 # -*- coding: utf-8 -*-
 """配置管理：多实例配置持久化 + 自动探测本机 ComfyUI"""
