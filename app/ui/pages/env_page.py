@@ -220,7 +220,31 @@ class FixDialog(QDialog):
             "关掉这个窗口不会中断安装；环境检测页顶部会出现「修复进度」，随时可再打开")
         self.b_close.clicked.connect(self.hide)
         row.addWidget(self.b_close)
+        # ★ 2026-12-07：修复失败时客户只能截图。这里给一个出口——只在失败后出现，
+        #   平时不占地方（成功装完的人不需要看见「导出日志」）。
+        self.b_logs = QPushButton("导出日志")
+        self.b_logs.setToolTip("把这次修复的完整过程打包（已脱敏），修不好时发给我")
+        self.b_logs.clicked.connect(self._on_export_logs)
+        self.b_logs.setVisible(False)
+        row.addWidget(self.b_logs)
         v.addLayout(row)
+
+    def _on_export_logs(self):
+        from app.ui import log_export
+        try:
+            all_lines = (self.log.toPlainText() or "").splitlines()
+        except Exception:                # noqa: BLE001
+            all_lines = []
+        incident = {
+            "where": f"环境管理 · 修复窗口（{self.windowTitle()}）",
+            "summary": (self.lb_head.text() or "").strip(),
+            "detail": "\n".join(all_lines[-300:]),
+            "extra": {
+                "阶段": f"{self.lb_stage_num.text()} {getattr(self, '_stage_name', '')}".strip(),
+                "进度": self.lb_pct.text() if hasattr(self, "lb_pct") else "",
+            },
+        }
+        log_export.export_logs(self, incident=incident)
 
     def _on_pause_clicked(self):
         self.b_pause.setEnabled(False)
@@ -264,6 +288,10 @@ class FixDialog(QDialog):
         self.b_close.setText("后台运行")
         self.lb_head.setText("继续下载…")
         self.dl.set_waiting("")
+        try:
+            self.b_logs.setVisible(False)
+        except Exception:                # noqa: BLE001
+            pass
 
     def set_stage(self, n):
         n = max(1, min(5, int(n)))
@@ -337,6 +365,25 @@ class FixDialog(QDialog):
             # 不能把用户刚看到的「正在安装…」之类的正常输出盖掉
             self._last_is_prog = False
             self._prog_name = ""
+            # 2026-12-07 客户现场：pip 下完包会停在
+            # `Installing collected packages: torch` 好几分钟（2GB 解压写入），
+            # 这段时间没有任何百分比 —— 切「不确定态条 + 秒表」，让人看得出在装。
+            try:
+                _dl = re.search(r"Downloading\s+(\S+\.whl)\s*\(([\d.]+)\s*MB\)", text)
+                _ip = re.search(r"Installing collected packages:\s*(.+)", text)
+                if _ip:
+                    _pkgs = [x.strip() for x in _ip.group(1).split(",") if x.strip()]
+                    self.dl.set_busy("、".join(_pkgs[:2]),
+                                     T("解压写入，大包需 1~3 分钟"))
+                elif re.search(r"Successfully installed\s", text):
+                    self.dl.set_done()
+                elif _dl:
+                    # 知道大小就先把「0 / N MB」摆出来，pip 吐第一行进度前的空窗
+                    # 里条上不能是空的（2026-12-07）
+                    self.dl.set_download(_dl.group(1).split("-cp", 1)[0],
+                                         0.0, float(_dl.group(2)), 0)
+            except Exception:            # noqa: BLE001
+                pass                     # 显示问题绝不影响修复本体
         sb = self.log.verticalScrollBar()
         sb.setValue(sb.maximum())
 
@@ -378,6 +425,9 @@ class FixDialog(QDialog):
         # 跑完了就别再让人点暂停/取消（点下去只会叫停一个已经结束的线程）
         self.b_pause.setEnabled(False)
         self.b_cancel.setEnabled(False)
+        # 「关闭」永远可点：客户 2026-12-07 反馈「装完了关不掉」—— 收尾路径
+        # （暂停/取消/失败）里任何一处把它禁用，都等于把窗口钉死在屏幕上。
+        self.b_close.setEnabled(True)
         self.pb.setProperty("status", "ok" if ok else "fail")
         self.pb.style().unpolish(self.pb)
         self.pb.style().polish(self.pb)
@@ -389,6 +439,11 @@ class FixDialog(QDialog):
             self.dl.set_idle()
         self.lb_head.setText(("✅ 完成：" if ok else "❌ 失败：") + str(msg)[:150])
         self.b_close.setText("关闭")
+        # 失败才给「导出日志」：成功的人不需要多一个按钮
+        try:
+            self.b_logs.setVisible(not ok)
+        except Exception:                # noqa: BLE001
+            pass
         self.add(("完成：" if ok else "失败：") + str(msg))
 
 

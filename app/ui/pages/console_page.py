@@ -80,6 +80,13 @@ class ConsolePage(QWidget):
         b_copy.clicked.connect(self._copy)
         bar.addWidget(b_clear)
         bar.addWidget(b_copy)
+        # ★ 2026-12-07：客户排查问题就在这一页，这里给导出入口最顺手 ——
+        #   不用退出去设置页找。控制台行已在内存里，导出时一并带上。
+        b_logs = QPushButton("导出日志包…")
+        b_logs.setToolTip("打包软件日志、ComfyUI 输出、插件与组件状态（已脱敏），"
+                          "出问题时把这个 zip 发给开发者")
+        b_logs.clicked.connect(self._export_logs)
+        bar.addWidget(b_logs)
         root.addLayout(bar)
 
         self.console = QPlainTextEdit()
@@ -169,6 +176,25 @@ class ConsolePage(QWidget):
     def _copy(self):
         from PySide6.QtWidgets import QApplication
         QApplication.clipboard().setText(self.console.toPlainText())
+
+    def _export_logs(self):
+        """导出日志包（2026-12-07）：这一页就是客户报错时看的界面
+
+        现场写清楚「从全局运行日志页导出」，并把这一页正在显示的内容也带上 ——
+        内存里那 5000 行可能已经被日志文件滚掉了。
+        """
+        from app.ui import log_export
+        try:
+            lines = (self.console.toPlainText() or "").splitlines()
+        except Exception:                # noqa: BLE001
+            lines = []
+        incident = {
+            "where": "全局运行日志页 · 手动导出",
+            "summary": "用户主动导出（排查报错/启动失败）",
+            "detail": "\n".join(lines[-300:]),
+            "extra": {"本页行数": len(lines)},
+        }
+        log_export.export_logs(self, incident=incident)
 
     def append_line(self, text: str):
         """供其他页面直接写日志（保持颜色规范）"""

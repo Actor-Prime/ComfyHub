@@ -163,6 +163,10 @@ def main():
     bk.run = lambda *a, **k: _FakeProc(stdout="2.15.0+cpu\ncpu\n\n")
     bk.detect_gpu = lambda *a, **k: g780
     try:
+        # 2026-12-07：detect 现在会读「上次 ROCm 失败记录」决定给 cpu 还是
+        # cpu_failed。这里要测的是「没有失败历史」时的首装提示，先清干净
+        # （别的用例/真实使用可能已经留下记录）。
+        bk.clear_rocm_failure()
         status, info3, _ = bk.detect_torch_step("py.exe")
     finally:
         bk.run, bk.detect_gpu = orig_run, orig_detect

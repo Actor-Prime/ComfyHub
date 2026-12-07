@@ -484,7 +484,6 @@ EN_DICT = {
     "已暂停": "Paused",
     "完成": "Done",
     "重试": "Retry",
-    "复制详情": "Copy details",
     "清空已完成": "Clear finished",
     "已取消（断点保留，可重试）": "Cancelled (partial file kept, retryable)",
     "清掉完成 / 已取消 / 失败的任务记录":
@@ -949,6 +948,38 @@ EN_DICT = {
     "日志包已导出": "Log bundle exported",
     "打开所在文件夹": "Open containing folder",
     "导出失败": "Export failed",
+    "导出日志": "Export logs",
+    # ---- AMD 加速失败后的降级出路（2026-12-07）----
+    "继续（先用 CPU）▶": "Continue (CPU for now) \u25b6",
+    "🔄 再试一次": "🔄 Try again",
+    # ---- 失败现场弹窗（2026-12-07）----
+    "安装失败": "Install failed",
+    "环境修复没有完成。": "The environment repair did not finish.",
+    "ComfyUI 环境没有装完。": "The ComfyUI environment was not fully installed.",
+    "没有拿到可添加的实例信息（安装结果为空）。":
+        "No usable instance info was produced (the install result is empty).",
+    "可以点「< 上一步」重试；反复失败请把日志包发给我。":
+        "Click \u201c< Back\u201d to retry; if it keeps failing, send me the log bundle.",
+    "可以点「< 上一步」改安装位置后重试；反复失败请把日志包发给我。":
+        "Click \u201c< Back\u201d to change the install location and retry; "
+        "if it keeps failing, send me the log bundle.",
+    "这就是「装完了点完成没反应」那种情况；导出的日志包能看出安装流程停在哪一步。":
+        "This is the \u201cinstall finished but Finish does nothing\u201d case; "
+        "the log bundle shows where the install flow stopped.",
+    "导出日志包会把这次的完整过程（安装日志、ComfyUI 输出、"
+    "环境与组件状态）打包，比截图有用得多；内容已脱敏，"
+    "由你自己决定发给谁。":
+        "The log bundle packs this run\u2019s full history (install log, ComfyUI "
+        "output, environment and component status) \u2014 far more useful than a "
+        "screenshot. It is anonymized; you decide who to send it to.",
+    "把这次安装的完整过程打包（已脱敏），装不上时发给我":
+        "Bundle this install run (anonymized); send it if the install fails",
+    "把这次修复的完整过程打包（已脱敏），修不好时发给我":
+        "Bundle this repair run (anonymized); send it if the repair fails",
+    "打包本次的完整日志与状态（已脱敏），出问题时发给我":
+        "Bundle this run\u2019s full logs and status (anonymized); send it if "
+        "something goes wrong",
+    "复制详情": "Copy details",
     "诊断文本在本机生成并已脱敏（路径与密钥已隐藏，不含机器名/IP）。\n"
     "可直接编辑，然后复制或保存发给开发者；不会自动上传任何内容。":
         "This report is generated locally and sanitized (paths & secrets hidden, "
@@ -1102,6 +1133,9 @@ EN_DICT = {
     "下载组件": "Downloading",
     "安装组件": "Installing",
     "安装中": "Installing",
+    "执行中": "running",
+    "已用": "elapsed",
+    "解压写入，大包需 1~3 分钟": "unpacking and writing files — big packages take 1-3 min",
     "装后验证": "Verifying",
     "该实例的 Python 装的是 CPU 版 torch，无法使用显卡加速，ComfyUI 启动会直接崩溃（Torch not compiled with CUDA enabled）。\n点「去修复」到环境检测页一键重装 CUDA 版 torch（约 6GB 磁盘空间），或临时以 CPU 模式启动。":
         "This instance's Python has a CPU-only torch build, so GPU acceleration\n"

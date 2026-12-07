@@ -146,6 +146,61 @@ _ROCM_FAMILY_HACK = {
 }
 
 
+# ---------------------------------------------------------------- ROCm 失败记忆
+# 2026-12-07（客户 780M 第二次现场）：他点「重试」→ ROCm 下载失败 → 回退 CPU →
+# 复验说「未通过，点重试可装加速版」→ 再点 → 再失败……界面把唯一出路写成
+# 「重试」，而重试在他那条网络上永远走不通，于是「没办法完成安装」。
+# 记一笔失败，下次检测就能直接说「上次没装上（原因），可以先用 CPU 继续」。
+_ROCM_FAIL_FILE = "rocm_attempt.json"
+_ROCM_FAIL_TTL_H = 24
+
+
+def rocm_failure_path() -> str:
+    from app.paths import data_root
+    return os.path.join(data_root(), _ROCM_FAIL_FILE)
+
+
+def record_rocm_failure(reason: str, arch: str = "") -> None:
+    """记下这次 ROCm 尝试失败（时间 / 原因 / 架构）；写不进去也不影响安装"""
+    try:
+        import datetime as _dt
+        import json as _json
+        p = rocm_failure_path()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            _json.dump({"at": _dt.datetime.now().isoformat(timespec="seconds"),
+                        "reason": str(reason or "")[:300],
+                        "arch": str(arch or "")}, f, ensure_ascii=False)
+    except Exception:                       # noqa: BLE001
+        pass
+
+
+def rocm_recent_failure(hours: int = _ROCM_FAIL_TTL_H) -> dict:
+    """最近 hours 小时内失败过 → {at, reason, arch}；否则 {}"""
+    try:
+        import datetime as _dt
+        import json as _json
+        p = rocm_failure_path()
+        if not os.path.isfile(p):
+            return {}
+        with open(p, encoding="utf-8") as f:
+            d = _json.load(f)
+        at = _dt.datetime.fromisoformat(str(d.get("at") or ""))
+        if (_dt.datetime.now() - at).total_seconds() > hours * 3600:
+            return {}
+        return d if isinstance(d, dict) else {}
+    except Exception:                       # noqa: BLE001
+        return {}
+
+
+def clear_rocm_failure() -> None:
+    """ROCm 真装成了 → 抹掉失败记录（否则以后检测一直劝他"上次失败了"）"""
+    try:
+        os.remove(rocm_failure_path())
+    except OSError:
+        pass
+
+
 def rocm_plan(gpu: "GpuInfo") -> dict:
     """AMD 显卡 → ROCm 安装方案（{} = 不该走 ROCm）
 
@@ -1600,6 +1655,42 @@ def _py_tag_of(python_exe: str) -> str:
 _ROCM_LOCAL_KEEP = 8 * 1048576     # 本地断点 ≥8MB 才值得为它锁版本
 
 
+def _local_rocm_wheels(wdir: str, py_tag: str, log=print) -> list | None:
+    """wheels 目录里现成的 ROCm 轮子 → [(fname, url, sha)]（url 空 = 本地安装）
+
+    2026-12-07：客户网络连不上 AMD 源时的唯一出路就是「别处下好、放过来」。
+    原来只有索引解析成功才会复用本地文件，索引一失败就直接回退 pip ——
+    用户辛苦下好的 638MB wheel 一点用不上。
+    """
+    try:
+        names = os.listdir(wdir)
+    except OSError:
+        return None
+    torch_f = tv_f = ""
+    for n in sorted(names):
+        low = n.lower()
+        if not low.endswith(".whl") or "-win_amd64" not in low:
+            continue
+        if py_tag and f"-{py_tag}-" not in low:
+            continue
+        if "+rocm" not in low:
+            continue
+        if low.startswith("torchvision-"):
+            if not tv_f or n > tv_f:
+                tv_f = n
+        elif low.startswith("torch-"):
+            if not torch_f or n > torch_f:
+                torch_f = n
+    if not torch_f:
+        return None
+    log(f"发现本地 ROCm 轮子：{torch_f}"
+        + (f" + {tv_f}" if tv_f else "（缺 torchvision，只装 torch 也能跑）"))
+    out = [(torch_f, "", "")]
+    if tv_f:
+        out.append((tv_f, "", ""))
+    return out
+
+
 def _prefer_local_build(keys: list, want: dict, wdir: str | None, log=print) -> list:
     """把「本地已有断点/完整 wheel」的构建排到候选最前（2026-12-03）
 
@@ -1849,12 +1940,27 @@ def install_torch(python_exe: str, variant: str, log=print,
     #   改走 _rocm_wheels_from_index（只抓 330KB 索引页、按 rocm 版本+构建日期
     #   配对 torch/torchvision），失败再退回 dry-run 解析。
     plan = None
+    _py_tag = _py_tag_of(python_exe) if rocm else ""
     if rocm:
         # wdir 传进去：nightlies 每天滚动构建，文件名的日期跟着变。跨天重试时
         # 若仍取「最新构建」，昨天下了 400MB 的 .part 就白扔了——客户看到的
         # 就是「明明没下完，重开又从 0 开始」。本地已有断点就锁定那个构建。
-        plan = _rocm_wheels_from_index(idx, _py_tag_of(python_exe), log, wdir=wdir)
-    if not plan:
+        plan = _rocm_wheels_from_index(idx, _py_tag, log, wdir=wdir)
+        if not plan:
+            # 2026-12-07 客户 780M 第二次现场：国内直连 AMD nightlies 常年超时，
+            # 索引一读不到就整条路断。但「别处下好、放过来」本该是兜底方案 ——
+            # 原来只有索引解析成功才会走到「复用本地 wheel」，索引一失败就直接
+            # 回退 pip，用户辛苦下好的 638MB 文件完全用不上。
+            plan = _local_rocm_wheels(wdir, _py_tag, log)
+        if not plan:
+            log("⚠️ 连不上 AMD 源，本地也没有现成的 ROCm 轮子")
+            log(f"   手动下载：用浏览器打开 {idx}torch/ ，挑最新日期的")
+            log(f"   torch-*+rocm*-{_py_tag or 'cp3XX'}-{_py_tag or 'cp3XX'}-win_amd64.whl")
+            log("   （torchvision 同日期的一起下），放进下面这个目录后点「重试」：")
+            log(f"   {wdir}")
+    if not plan and not rocm:
+        # ROCm 源没有 PEP 658 元数据，dry-run 要下完整包才能读 metadata；
+        # 索引都读不到时再跑一遍只会让客户多等 10 分钟（超时 600s）。
         plan = _pip_report_wheels(python_exe, pkgs, idx, log)
     if rocm:
         # 只装到 torch（缺 torchvision）也可以跑大部分工作流，别因此回退 CPU
@@ -1980,6 +2086,9 @@ def install_torch_for_gpu(python_exe: str, mirror: str,
     if not ok and variant != "cpu" and allow_fallback:
         kind = "ROCm" if plan else "CUDA"
         why = fallback_reason(_rec)
+        if plan:
+            # 记一笔：下次检测直接给「先用 CPU 继续」的出路，不再无限劝重试
+            record_rocm_failure(why, str(plan.get("arch") or ""))
         # 回退要出声，还要说清**根因**：原来只写「失败原因见上文日志」，
         # 客户根本不会去几百行日志里翻，于是重复点「重试」再失败一次
         # （2026-12-06 客户现场：三次都停在 CPU 版，还以为是软件把他当 N 卡）。
@@ -2036,6 +2145,9 @@ def install_torch_for_gpu(python_exe: str, mirror: str,
                 if ln.startswith("HIP="):
                     hip = ln[4:].strip()
             gpu_ok = "CUDA_OK" in out
+            if hip:
+                # 真装成 ROCm 了：清掉上次的失败记录，别再跟用户提"上次没装上"
+                clear_rocm_failure()
             # 2026-12-06：标签必须取「实际装上的变体」，不取「本来想装的方案」
             tag = torch_tag_of(variant, "", hip)
             if gpu_ok:
@@ -2258,6 +2370,17 @@ def detect_torch_step(python_exe):
                         "建议更新为 CUDA 版以启用显卡加速", {})
             plan = rocm_plan(gpu)
             if plan:
+                # 2026-12-07（客户 780M 第二次现场）：上次已经试过 ROCm 且失败了。
+                # 这时再喊「点重试可改装加速版」就是把人钉死在一条走不通的路上 ——
+                # 客户的原话是「还是卡在这一步没办法完成安装」。改判为
+                # cpu_failed：界面会给「继续（先用 CPU）」和「再试一次」两个出路。
+                fail = rocm_recent_failure()
+                if fail:
+                    return ("cpu_failed",
+                            f"已装 torch {ver}（CPU 版）——AMD 加速上次没装上"
+                            f"（{fail.get('reason') or '原因见日志'}）；"
+                            "可直接点「继续（先用 CPU）」完成安装，"
+                            "或换网络后点「再试一次」", {})
                 # 点明「重试 = 装 ROCm」：客户 780M 装完 CPU 版后只看到
                 # 「可装 ROCm 版」的结论，不知道怎么装（2026-12-02）
                 # 2026-12-06：补上「需要多少磁盘」——现场反复失败就是因为

@@ -133,35 +133,6 @@ class _SubmitWorker(QThread):
         self.sig_done.emit(ok, msg)
 
 
-class _ExportWorker(QThread):
-    """后台打包日志（2026-12-02）：只读文件 + 有界扫描，绝不占 UI 线程。
-
-    日志多时（几个 MB 的 ComfyUI 输出 + 安装日志）压缩要几秒，放在主线程会让
-    整个窗口「未响应」——用户会以为导出把软件搞崩了。"""
-
-    sig_done = Signal(bool, str, dict)
-
-    def __init__(self, path, cfg, procs, lines, states=None, parent=None):
-        super().__init__(parent)
-        self._path = path
-        self._cfg = cfg
-        self._procs = procs
-        self._lines = lines
-        self._states = states or {}
-
-    def run(self):
-        from app import diag_export
-        try:
-            # states 在 UI 线程算好传进来：QProcess 的运行状态不宜跨线程读
-            info = diag_export.build_zip(self._path, cfg=self._cfg,
-                                         procs=self._procs,
-                                         console_lines=self._lines,
-                                         states=self._states)
-            self.sig_done.emit(True, "", info)
-        except Exception as e:
-            self.sig_done.emit(False, f"{type(e).__name__}: {e}", {})
-
-
 class FeedbackDialog(QDialog):
     """反馈与诊断（方案A，2026-11-06）：本地生成诊断文本，用户预览/编辑后自行发出。
 
@@ -1219,93 +1190,17 @@ class SettingsPage(QWidget):
         QMessageBox.information(self, T("完整性自检"), "\n".join(lines))
 
     def _export_logs(self):
-        """导出日志包（2026-12-02）：软件 / ComfyUI / 组件 一次打包，脱敏后交用户发出
+        """导出日志包（2026-12-07 统一到 app/ui/log_export.py）
 
-        为什么单独做而不是并进「反馈与诊断」：那个是文本框，贴不下几 MB 的
-        ComfyUI 输出；而且用户要的是「点一下、拿个 zip、发给你」，不用理解内容。
+        原来这里自己维护一份打包线程，向导和修复窗口又要各写一遍。抽出去后
+        「任何失败现场都能一键导出」，行为只有一份，改一处全局生效。
         """
-        from app import diag_export
-        default = diag_export.default_path()
-        path, _ = QFileDialog.getSaveFileName(
-            self, "导出日志包", default, "压缩包 (*.zip)")
-        if not path:
-            return
-        if not path.lower().endswith(".zip"):
-            path += ".zip"
-
-        procs = getattr(self.mainwin, "procs", None)
-        try:
-            lines = list(getattr(procs, "log_buffer", []) or [])
-        except Exception:
-            lines = []
-        try:
-            import copy as _copy
-            cfg = _copy.deepcopy(getattr(self, "cfg", {}) or {})
-        except Exception:
-            cfg = getattr(self, "cfg", {}) or {}
-
-        # 运行状态在 UI 线程先算好（与界面显示同源），后台线程只读文件
-        states = {}
-        try:
-            own = getattr(procs, "is_own", None)
-            running = getattr(procs, "is_running", None)
-            for inst in (cfg.get("instances") or []):
-                iid = inst.get("id")
-                if iid is None:
-                    continue
-                if callable(own) and own(inst):
-                    states[iid] = "运行中（本程序启动）"
-                elif callable(running) and running(inst):
-                    states[iid] = "运行中（外部进程/远程）"
-                else:
-                    states[iid] = "未运行"
-        except Exception:
-            states = {}
-
-        dlg = QProgressDialog("正在收集日志…（日志较多时要几秒）", "", 0, 0, self)
-        dlg.setWindowTitle("导出日志包")
-        dlg.setCancelButton(None)
-        dlg.setWindowModality(Qt.WindowModal)
-        dlg.setMinimumDuration(0)
-        dlg.show()
-        self._export_dlg = dlg
-
-        self._export_worker = _ExportWorker(path, cfg, procs, lines, states, self)
-        self._export_worker.sig_done.connect(self._on_exported)
-        self._export_worker.start()
-
-    def _on_exported(self, ok: bool, err: str, info: dict):
-        dlg = getattr(self, "_export_dlg", None)
-        if dlg is not None:
-            try:
-                dlg.close()
-            except Exception:
-                pass
-        self._export_dlg = None
-        if not ok:
-            QMessageBox.warning(self, "导出失败", err or "未知错误")
-            return
-
-        path = info.get("path") or ""
-        n = len(info.get("files") or [])
-        mb = (info.get("zip_bytes") or 0) / 1048576
-        box = QMessageBox(self)
-        box.setWindowTitle("日志包已导出")
-        box.setIcon(QMessageBox.Information)
-        box.setText("日志包已导出：\n" + path)
-        tip = (f"共 {n} 个文件，{mb:.1f} MB。\n"
-               "内容已脱敏（路径、密钥已隐藏），可直接发给开发者。")
-        if info.get("warnings"):
-            tip += f"\n有 {len(info['warnings'])} 项采集告警，详见包内 00_清单.txt。"
-        box.setInformativeText(tip)
-        b_open = box.addButton("打开所在文件夹", QMessageBox.ActionRole)
-        box.addButton("好", QMessageBox.AcceptRole)
-        box.exec()
-        if box.clickedButton() is b_open:
-            from PySide6.QtCore import QUrl
-            from PySide6.QtGui import QDesktopServices
-            QDesktopServices.openUrl(
-                QUrl.fromLocalFile(os.path.dirname(os.path.abspath(path))))
+        from app.ui import log_export
+        log_export.export_logs(
+            self,
+            incident={"where": "设置 · 关于 · 手动导出",
+                      "summary": "用户主动导出（非失败现场）"},
+            ctx=log_export.context_of(self, cfg=getattr(self, "cfg", None)))
 
     # ------------------------------------------------------------ 模型镜像端点
     def _refresh_hf_label(self, msg: str = "", ok: bool | None = None):

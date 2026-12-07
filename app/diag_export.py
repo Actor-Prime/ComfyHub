@@ -6,7 +6,8 @@
 
 所以产出不是一个文本，而是一包：
 
-  00_清单.txt                  包内文件清单 + 生成说明（先看这个）
+  00_清单.txt                  包内文件清单 + 现场摘要（先看这个）
+  06_现场.txt                  失败现场：用户卡在哪一步、当时的报错原文
   01_诊断摘要.txt               feedback.collect() 的成品（版本/硬件/实例/运行记录）
   02_环境与组件.txt             ComfyHub 设置 + 每个实例的内核版本、已装 torch、
                                 插件清单与破损目录、模型目录规模、组件包状态、
@@ -579,8 +580,12 @@ def _console_text(console_lines) -> str:
 
 # ---------------------------------------------------------------- 打包
 def build_zip(out_path: str, cfg=None, procs=None, console_lines=None,
-              states: dict | None = None, log=print) -> dict:
+              states: dict | None = None, incident=None, log=print) -> dict:
     """生成日志包，返回 {"path", "files": [...], "bytes", "warnings": [...]}
+
+    incident（2026-12-07）：失败现场的上下文——用户从哪个界面点的导出、
+    界面当时显示的报错。有它才知道该往哪看：只有日志没有现场，等于把
+    几万行输出丢给人猜。
 
     · 任何单个来源失败都只记 warning，不中断（少一个文件也要把包给出去）
     · 先写 .part 再 os.replace：中途失败不会留下半个 zip 给用户
@@ -594,6 +599,12 @@ def build_zip(out_path: str, cfg=None, procs=None, console_lines=None,
         os.makedirs(d, exist_ok=True)
 
     texts = []
+    # 现场排最前：打开包第一件事就是看「用户当时在干什么、报了什么」
+    if incident:
+        try:
+            texts.append(("06_现场.txt", _incident_text(incident)))
+        except Exception as e:
+            warnings.append(f"现场记录写入失败：{type(e).__name__}: {e}")
     try:
         from app.feedback import collect as _fb_collect
         texts.append(("01_诊断摘要.txt", _fb_collect()))
@@ -640,7 +651,7 @@ def build_zip(out_path: str, cfg=None, procs=None, console_lines=None,
                 except Exception as e:
                     warnings.append(f"{arc} 读取失败：{type(e).__name__}")
             z.writestr(MANIFEST_NAME,
-                       _manifest(cfg, written, warnings, started))
+                       _manifest(cfg, written, warnings, started, incident))
         os.replace(tmp, out_path)
     except Exception:
         try:
@@ -667,15 +678,53 @@ def _buffer_lines(procs) -> list:
         return []
 
 
-def _manifest(cfg, written: list, warnings: list, started: float) -> str:
+def _incident_text(incident: dict) -> str:
+    """把「用户当时卡在哪一步、界面报了什么」写成一段人话
+
+    没有这一段，日志包就是几万行输出 + 一张不知道从哪来的报错；有了它，
+    打开包三秒就能定位到该看哪个文件。
+    """
+    L = ["===== 失败现场（点「导出日志包」时界面上是什么）====="]
+    L.append(f"导出时间: {datetime.datetime.now():%Y-%m-%d %H:%M:%S}")
+    where = str(incident.get("where") or "").strip()
+    if where:
+        L.append(f"位置: {where}")
+    summary = str(incident.get("summary") or "").strip()
+    if summary:
+        L.append(f"现象: {summary}")
+    detail = str(incident.get("detail") or "").strip()
+    if detail:
+        L += ["", "---- 界面上的完整报错 ----", detail]
+    extra = incident.get("extra") or {}
+    if isinstance(extra, dict) and extra:
+        L += ["", "---- 当时的参数 ----"]
+        for k, v in extra.items():
+            L.append(f"{k}: {v}")
+    L += ["", "【怎么用】先按「位置 / 现象」确认卡在哪一步，"
+          "再对照 logs/install_*.log、logs/repair_*.log 与 "
+          "05_控制台_本次会话.log 找同一时刻的输出。"]
+    return clean("\n".join(L))
+
+
+def _manifest(cfg, written: list, warnings: list, started: float,
+              incident=None) -> str:
     from app.config import APP_VERSION
     total = sum(s for _n, s in written)
     L = ["ComfyHub 日志包",
          "=" * 40,
          f"生成时间: {datetime.datetime.now():%Y-%m-%d %H:%M:%S}",
          f"软件版本: v{APP_VERSION}",
-         f"内容: 除本清单外共 {len(written)} 个文件，原始 {_fmt_size(total)}",
-         "",
+         f"内容: 除本清单外共 {len(written)} 个文件，原始 {_fmt_size(total)}"]
+    if incident:
+        where = str(incident.get("where") or "").strip()
+        summary = str(incident.get("summary") or "").strip()
+        if where or summary:
+            L += ["", "---- 现场（详见 06_现场.txt）----"]
+            if where:
+                L.append(f"位置: {where}")
+            if summary:
+                L.append(f"现象: {summary}")
+    L += ["",
          "【隐私】路径已替换为 %USER% / %APPDATA% 等变量，"
          "api_key / token / 密码已替换为 ***，不含机器名、IP、硬件序列号。",
          "【说明】本包只在本地生成，软件不会自动上传；请自行发给开发者。",

@@ -21,7 +21,7 @@
     strip.set_waiting()          # 有动作但此刻没在传字节（安装/校验/解压）
     strip.set_done()             # 收尾（可再 set_idle 隐藏）
 """
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QWidget, QLabel, QProgressBar, QVBoxLayout, QHBoxLayout
 
 from app import dl_progress
@@ -42,6 +42,10 @@ class DownloadStrip(QWidget):
         # 文字会贴着窗口边（Qt 的坑，2026-12-06 离屏渲染时发现）。
         self.setAttribute(Qt.WA_StyledBackground, True)
         self._running = False
+        # 秒表（安装/解压阶段没有百分比可报，只能靠「已用 mm:ss」证明还活着）
+        self._timer = None
+        self._t0 = 0.0
+        self._hint = ""
         v = QVBoxLayout(self)
         # 内边距写在布局里：QSS 的 padding 对 QWidget 的自包子布局不生效，
         # 只靠样式会变成文字贴着边框（离屏渲染核对过）。
@@ -100,7 +104,45 @@ class DownloadStrip(QWidget):
     def _set_tag(self, text):
         self.lb_tag.setText(text)
 
+    # ---------- 秒表（安装/解压阶段的「还活着」证据） ----------
+    def _stop_timer(self):
+        if self._timer is not None:
+            self._timer.stop()
+
+    def _tick(self):
+        import time as _t
+        if not self._t0:
+            return
+        el = max(0, int(_t.monotonic() - self._t0))
+        mm, ss = divmod(el, 60)
+        parts = [p for p in (self._hint, T("已用") + " %02d:%02d" % (mm, ss)) if p]
+        self.lb_info.setText(" · ".join(parts))
+
     # ---------- 对外 ----------
+    def set_busy(self, name="", hint=""):
+        """有活干但**没有百分比可报**（pip 解压写入 / 安装 / 自检）
+
+        2026-12-07 客户现场：向导停在 `Installing collected packages: torch`，
+        界面一动不动好几分钟（torch 2GB 解压写入）。pip 这一段不输出任何进度，
+        只显示一个 0% 的空条等于告诉用户「卡死了」。
+        这里用不确定态进度条（range 0,0，Qt 自带来回动画）+ 秒表：
+        条在动、秒表在走，用户能判断「还在装」而不是「死了」。
+        """
+        self._running = False
+        self.setVisible(True)
+        self._set_tag(T("安装中"))
+        self.lb_name.setText(str(name or "")[:60])
+        self.pb.setRange(0, 0)          # 不确定态：Qt 自己跑循环动画
+        self._hint = str(hint or "")
+        import time as _t
+        self._t0 = _t.monotonic()
+        self._tick()
+        if self._timer is None:
+            self._timer = QTimer(self)
+            self._timer.setInterval(1000)
+            self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
     def set_download(self, name="", cur=0.0, total=0.0, pct=None,
                      speed=None, eta=None):
         """有字节在动：进度条 + 数字 + 速度 + ETA
@@ -108,6 +150,7 @@ class DownloadStrip(QWidget):
         total<=0 表示源没给 Content-Length（chunked 镜像）——这时进度条切到
         「不确定态」（range 0,0 让 Qt 自己跑动画），只报已下和速度。
         """
+        self._stop_timer()
         self._running = True
         self.setVisible(True)
         self._set_tag(T("下载中"))
@@ -134,16 +177,14 @@ class DownloadStrip(QWidget):
         self.lb_info.setText(" · ".join(parts))
 
     def set_waiting(self, text=""):
-        """有动作但没在传字节（安装 / 校验 / 解压 / 等 pip 输出）"""
-        self._running = False
-        self.setVisible(True)
-        self._set_tag(T("安装中"))
-        self.lb_name.setText(str(text or "")[:60])
-        self.lb_info.setText("")
-        self.pb.setRange(0, self._SCALE)
-        self.pb.setValue(0)
+        """有动作但没在传字节（安装 / 校验 / 解压 / 等 pip 输出）
+
+        与 set_busy 等价 —— 保留旧名，调用点不用改。
+        """
+        self.set_busy(text)
 
     def set_done(self, text=""):
+        self._stop_timer()
         self._running = False
         self.pb.setRange(0, self._SCALE)
         self.pb.setValue(self._SCALE)
@@ -154,12 +195,14 @@ class DownloadStrip(QWidget):
 
     def set_paused(self):
         """暂停：条和数字原地冻住 —— 客户能看出「下到哪了，断点在这」"""
+        self._stop_timer()
         self._running = False
         self.setVisible(True)
         self._set_tag(T("已暂停"))
 
     def set_idle(self):
         """没有可显示的东西 → 整条隐藏（不占版面，避免空白条看着像卡住）"""
+        self._stop_timer()
         self._running = False
         self.setVisible(False)
 

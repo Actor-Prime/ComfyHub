@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from app import bootstrap
 from app.bootstrap import PYPI_MIRRORS
+from app.i18n import T
 from app.ui.dl_strip import DownloadStrip
 
 
@@ -121,6 +122,19 @@ class _LogPage(QWizardPage):
         self.b_pick.clicked.connect(self._on_pick_zip)
         self.b_pick.setVisible(False)
         hb.addWidget(self.b_pick)
+        # ★ 2026-12-07：客户只能发一张截图，我们只能猜。这里给常驻出口 ——
+        #   不是只在失败后出现：客户说「卡住」时往往还在转圈，那一刻最需要导出。
+        self.b_logs = QPushButton("导出日志")
+        self.b_logs.setToolTip("把这次安装的完整过程打包（已脱敏），装不上时发给我")
+        self.b_logs.setFlat(True)
+        self.b_logs.setCursor(Qt.PointingHandCursor)
+        self._link_style = ("QPushButton{border:none;background:transparent;"
+                            "color:#7f8b9a;font-size:11px;padding:2px 4px;}"
+                            "QPushButton:hover{color:#8cc0ff;"
+                            "text-decoration:underline;}")
+        self.b_logs.setStyleSheet(self._link_style)
+        self.b_logs.clicked.connect(self._on_export_logs)
+        hb.addWidget(self.b_logs)
         hb.addStretch()
         self.b_skip = QPushButton("跳过此步 ▶")
         self.b_act = QPushButton("安装")
@@ -252,6 +266,10 @@ class _LogPage(QWizardPage):
     def _start_auto(self, target_dir, python_exe, mirror, proxy, torch_flag):
         """空目录全新安装：全自动连跑"""
         self.lb_step.setText("全新安装（空目录）：自动执行全部步骤…")
+        try:
+            self.dl.set_busy(self.STEP_TITLES[0], T("执行中"))
+        except Exception:                # noqa: BLE001
+            pass
         self.worker = SetupWorker(target_dir, python_exe, mirror, proxy, torch_flag)
         self.worker.sig_log.connect(self._on_log)
         self.worker.sig_prog.connect(self._on_prog)
@@ -368,11 +386,20 @@ class _LogPage(QWizardPage):
         self._decision_visible(False)
         self.lb_state.setText("检测中…")
         self._sync_pick()
+        try:
+            self.dl.set_idle()          # 检测阶段没有进度可报，别留一条空条
+        except Exception:                # noqa: BLE001
+            pass
         swap_worker(self, "worker", StepWorker(step["detect"]))
         self.worker.sig_done.connect(self._on_detect_done)
         self.worker.start()
 
     def _on_detect_done(self, ok, res, err):
+        # 迟到的检测信号（上一轮 worker 在收尾时才 emit，plan 已走完）：
+        # 直接丢弃。原来这里会 IndexError，槽里抛异常会让界面停在半截状态
+        # （2026-12-07 复现：安装完成后再收到一条 detect 信号 → Traceback）
+        if self.cur >= len(self.plan):
+            return
         step = self.plan[self.cur]
         if not ok:
             self.lb_state.setText(f"❌ 检测失败：{err}")
@@ -380,11 +407,12 @@ class _LogPage(QWizardPage):
             return
         status, info, payload = res
         color = {"ok": "#4cd47c", "missing": "#e8635a", "broken": "#e8635a",
-                 "cpu": "#e8a33d", "outdated": "#e8a33d"}.get(status, "#9aa4b2")
+                 "cpu": "#e8a33d", "cpu_failed": "#e8a33d",
+                 "outdated": "#e8a33d"}.get(status, "#9aa4b2")
         self.lb_state.setStyleSheet(f"color:{color};")
         self.state.update(payload)
         icon = {"ok": "✅", "missing": "❌", "broken": "🔧",
-                "cpu": "⚠️", "outdated": "⚠️"}.get(status, "")
+                "cpu": "⚠️", "cpu_failed": "⚠️", "outdated": "⚠️"}.get(status, "")
         self.lb_state.setText(f"{icon} {info}")
         if status == "ok":
             self._show_decision("ok", info)
@@ -392,6 +420,9 @@ class _LogPage(QWizardPage):
             self._show_decision("missing", info)
         elif status == "broken":
             self._show_decision("broken", info)
+        elif status == "cpu_failed":
+            # 已装 CPU 版、AMD 加速上次失败过：不是「安装失败」，别锁在重试里
+            self._show_decision("degraded", info)
         else:  # cpu / outdated
             self._show_decision("update", info)
 
@@ -408,6 +439,9 @@ class _LogPage(QWizardPage):
         wiz = self.wizard()
         if wiz:
             wiz.button(QWizard.BackButton).setEnabled(True)   # 决策阶段允许返回
+        # 蓝色高亮永远跟着「推荐动作」：默认给右侧主按钮，degraded 时给左侧
+        self._accent(self.b_act, True)
+        self._accent(self.b_skip, False)
         self.b_act.show()
         self.b_skip.show()
         # 必需步骤缺失/损坏时禁止跳过（跳过=环境残缺，后续启动必失败）
@@ -433,12 +467,44 @@ class _LogPage(QWizardPage):
             self.b_skip.setText("跳过（保留现状）▶")
             self.b_skip.setEnabled(True)
             self.b_act.setDefault(True)
+        elif kind == "degraded":
+            # 2026-12-07 客户 780M：装完 CPU 版后复验说「未通过、点重试可装加速版」，
+            # 他点一次失败一次，界面把唯一出路写成「重试」，于是永远完不成安装。
+            # 这里把「继续（先用 CPU）」扶正为主按钮，「再试一次」降为次要 ——
+            # 客户的目的是把环境装上，不是必须把 GPU 点亮。
+            self.b_act.setText("🔄 再试一次")
+            self.b_act.setDefault(False)
+            self.b_skip.setText("继续（先用 CPU）▶")
+            self.b_skip.setEnabled(True)
+            self.b_skip.setDefault(True)
+            # 推荐动作是「继续」：高亮必须跟着它，否则客户还是会点蓝的那个
+            self._accent(self.b_act, False)
+            self._accent(self.b_skip, True)
         else:  # retry
             self.b_act.setText("🔄 重试")
             self.b_skip.setText("跳过此步 ▶")
             self.b_skip.setEnabled(True)
         self._decision_visible(True)
         self._sync_pick()
+        # 失败态（retry）才把「导出日志」提成正常按钮：平时是左下角低调链接，
+        # 客户卡住时如果还是个灰小字，他根本不会点。
+        self._emphasize_logs(kind in ("retry", "degraded"))
+
+    def _accent(self, btn, on: bool):
+        """动态切换蓝色主按钮（QSS 靠 property 选样式，改完必须重新 polish）"""
+        if btn.property("accent") == on:
+            return
+        btn.setProperty("accent", on)
+        try:
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+        except Exception:                # noqa: BLE001
+            pass
+
+    def _emphasize_logs(self, on: bool):
+        self.b_logs.setFlat(not on)
+        self.b_logs.setStyleSheet("" if on else self._link_style)
+        self.b_logs.setMinimumHeight(26 if on else 0)
 
     def _decision_visible(self, vis):
         self.b_act.setVisible(vis)
@@ -451,6 +517,44 @@ class _LogPage(QWizardPage):
         # self.worker 还是上一轮跑完的旧对象（isRunning=False），只靠 isRunning
         # 判断会让按钮在安装过程中还挂着，用户点了会顶掉正在跑的安装。
         self._sync_pick(force_hide=locked)
+
+    def _on_export_logs(self):
+        """导出这次安装的日志包（2026-12-07 客户要求「让用户自己导出日志」）
+
+        现场信息由本页给：哪一步、界面上是什么状态、日志尾部 —— 只靠日志文件
+        看不出「用户当时点了什么」，而这几轮沟通卡的就是这一点。
+        """
+        from app.ui import log_export
+        st = getattr(self, "state", {}) or {}
+        n = len(self.plan) or 1
+        idx = min(int(getattr(self, "cur", 0)) + 1, n)
+        title = ""
+        try:
+            title = self.plan[int(getattr(self, "cur", 0))].get("title") or ""
+        except Exception:                # noqa: BLE001
+            pass
+        # 日志只带尾部：整页可能几万行，zip 里已有 install_*.log 全量
+        try:
+            all_lines = self.log.toPlainText().splitlines()
+        except Exception:                # noqa: BLE001
+            all_lines = []
+        tail = "\n".join(all_lines[-300:])
+        extra = {
+            "安装到": st.get("target_dir") or "",
+            "Python": st.get("python_exe") or "（自动安装便携版）",
+            "镜像": st.get("mirror_name") or "",
+            "代理": st.get("proxy") or "无",
+            "安装日志": getattr(self, "_install_log_path", "") or "",
+            "运行状态": "正在执行" if (self.worker is not None
+                                     and self.worker.isRunning()) else "已停止",
+        }
+        incident = {
+            "where": f"一键安装向导 · 第 {idx}/{n} 步：{title or '准备'}",
+            "summary": (self.lb_state.text() or "（无状态文案）").strip(),
+            "detail": tail,
+            "extra": extra,
+        }
+        log_export.export_logs(self, incident=incident)
 
     def _sync_pick(self, force_hide: bool = False):
         """「选择本地压缩包」按钮：只在第 2 步（源码下载）且当前没在跑时露出
@@ -518,6 +622,12 @@ class _LogPage(QWizardPage):
         step = self.plan[self.cur]
         _title = step.get("title", "")
         self.lb_state.setText(f"⏳ 正在执行：{_title}（完成后自动进入下一步）")
+        # 一开始执行就把状态条摆出来（不确定态 + 秒表）：客户 2026-12-07 的截图里
+        # 整块区域是空的，看着像「点了没反应」。哪怕还没开始下载，也要有东西在动。
+        try:
+            self.dl.set_busy(_title, T("执行中"))
+        except Exception:                # noqa: BLE001
+            pass
         swap_worker(self, "worker", StepWorker(step["install"]))
         self.worker.sig_done.connect(self._on_install_done)
         self.worker.start()
@@ -552,6 +662,15 @@ class _LogPage(QWizardPage):
             return
         status, info, payload = res
         self.state.update(payload)
+        if status == "cpu_failed":
+            # 2026-12-07 客户 780M 现场：装完 CPU 版 → 复验判「未通过」→ 只有
+            # 「重试」一个出路 → 重试又装回 CPU → 永远完不成安装。
+            # 这是「能用但没加速」，不是「安装失败」，给「继续（先用 CPU）」。
+            self.lb_state.setStyleSheet("color:#e8a33d;")
+            self.lb_state.setText(f"⚠️ {info}")
+            self._show_decision("degraded", info)
+            self._lock(False)
+            return
         if status != "ok":
             self.lb_state.setText(f"⚠️ 复验未通过：{info}")
             self._show_decision("retry", info)
@@ -668,12 +787,36 @@ class _LogPage(QWizardPage):
         # 记住「在下哪个包」：pip 的进度行不带文件名，只有这句 Downloading / 预下载
         # 带（2026-12-06，给常驻下载条用）
         _mw = re.search(r"预下载 wheel：(\S+)", msg or "") or \
+            re.search(r"Downloading\s+(\S+\.whl)\s*\(([\d.]+)\s*MB\)", msg or "") or \
             re.search(r"Downloading\s+(\S+\.whl)", msg or "")
         if _mw:
             self._cur_wheel = _mw.group(1)
+            # 知道大小就先把「0 / N MB」摆出来：pip 从打印 Downloading 到吐第一行
+            # 进度之间有 1~2 秒空窗，这期间条上不能是空的（2026-12-07）
+            try:
+                if _mw.lastindex and _mw.lastindex >= 2 and getattr(self, "dl", None):
+                    self.dl.set_download(self._cur_wheel.split("-cp", 1)[0], 0.0,
+                                         float(_mw.group(2)), 0)
+            except Exception:            # noqa: BLE001
+                pass
+        # ★ 2026-12-07 客户现场：pip 把包下完后会停在
+        #   `Installing collected packages: torch` 好几分钟（torch 2GB 解压写入），
+        #   这期间 pip 不输出任何百分比 —— 界面就是一张静止的图。
+        #   切到「不确定态条 + 秒表」，让用户看得出还在装。
         try:
-            if getattr(self, "dl", None) is not None and self.dl.is_running():
-                self.dl.set_waiting(self._cur_wheel)   # 下载段落过去了 → 切「安装中」
+            _ip = re.search(r"Installing collected packages:\s*(.+)", msg or "")
+            if _ip and getattr(self, "dl", None) is not None:
+                _pkgs = [x.strip() for x in _ip.group(1).split(",") if x.strip()]
+                self.dl.set_busy("、".join(_pkgs[:2]),
+                                 T("解压写入，大包需 1~3 分钟"))
+            elif re.search(r"Successfully installed\s", msg or ""):
+                if getattr(self, "dl", None) is not None:
+                    self.dl.set_done()
+            elif not _mw and getattr(self, "dl", None) is not None \
+                    and self.dl.is_running():
+                # 只在这行不是「开始下载」时才切「安装中」：否则刚摆出来的
+                # 「0 / 126.7 MB」会被立刻盖成空条（2026-12-07 离屏验证踩到）
+                self.dl.set_waiting(self._cur_wheel)
         except Exception:                # noqa: BLE001
             pass
         # ★ 落盘（2026-10-26 修：此前只写 UI，install/repair 日志文件只有头部没有正文，
@@ -1147,9 +1290,22 @@ class SetupWizard(QWizard):
             # ★ 安装未完成前 Finish 必须保持禁用——Qt 翻页时会自动把末页的
             #   FinishButton 重新置为可用，覆盖手动 setEnabled(False)（2026-10-24 用户实测踩到）
             _p2 = getattr(self, "p2", None)
+            # ★ 安装/修复已经跑完（done_ok）→ 这里必须**反过来保证可用**。
+            #   2026-12-07 客户：装到 100%、界面写着「点「完成」自动添加为实例」，
+            #   但「完成」是灰的 —— 因为别处（Qt 翻页 / _begin_verify / 验证分支）
+            #   会把它禁用，而只有 _on_done 一处会打开，一旦时序错开就永远灰着。
+            #   守卫每 300ms 跑一次，是唯一能兜住这种时序的地方。
             if _p2 is not None and not getattr(_p2, "done_ok", False):
                 try:
                     self.button(QWizard.FinishButton).setEnabled(False)
+                except Exception:
+                    pass
+            elif _p2 is not None and self.currentPage() is _p2:
+                try:
+                    _fin = self.button(QWizard.FinishButton)
+                    _fin.show()
+                    if not _fin.isEnabled():
+                        _fin.setEnabled(True)
                 except Exception:
                     pass
             # ★ 第 1 页永远不该看到 Finish（2026-11-21 客户反馈"Finish 安不下去"）：
@@ -1868,6 +2024,39 @@ class SetupWizard(QWizard):
         self._py_map = py_map
         return len(total)
 
+    def _incident_of(self, where: str, err) -> dict:
+        """组装「失败现场」（2026-12-07）：装不上时最想知道的就是哪一步、什么参数
+
+        只给日志文件不够 —— install_*.log 里没有「用户选的是哪个目录、走的哪个
+        镜像、界面上当时显示什么」，而这些恰恰是复现的前提。
+        """
+        p2 = getattr(self, "p2", None)
+        st = getattr(p2, "state", {}) or {}
+        try:
+            tail = "\n".join((p2.log.toPlainText() or "").splitlines()[-300:])
+        except Exception:                # noqa: BLE001
+            tail = ""
+        detail = str(err or "").strip()
+        if tail:
+            detail = (detail + "\n\n---- 安装日志尾部（最后 300 行）----\n" + tail).strip()
+        summary = ""
+        try:
+            summary = (p2.lb_state.text() or "").strip()
+        except Exception:                # noqa: BLE001
+            pass
+        return {
+            "where": where,
+            "summary": summary,
+            "detail": detail,
+            "extra": {
+                "安装到": st.get("target_dir") or "",
+                "Python": st.get("python_exe") or "（自动安装便携版）",
+                "镜像": st.get("mirror_name") or "",
+                "代理": st.get("proxy") or "无",
+                "安装日志": getattr(p2, "_install_log_path", "") or "",
+            },
+        }
+
     def _prepare_result(self):
         """组装 setup_result：扫描分支（检测直接注册）在此组装；
         安装分支的 setup_result 已由 _on_done 设置，这里不动它"""
@@ -1901,15 +2090,27 @@ class SetupWizard(QWizard):
             # ★ busy 检查必须放在最前、且必须涵盖安装线程——只要有任何后台线程
             #   在跑就绝不允许关闭（2026-10-24 用户实测：安装没完成点了「完成」
             #   向导直接关掉，安装被打断；此前只查了 scan/verify 两个线程）
+            # ★ 2026-12-07：判据必须排除「已跑完、只是 QThread 对象还没回收」的
+            #   线程。sig_done 是在 run() 返回**之前**发出的，槽函数里读到的
+            #   isRunning() 往往还是 True —— 客户看到的就是「装完了，点完成没反应」
+            #   （这里会弹「请稍候」并 return，向导不关）。加 isFinished() 判断后，
+            #   只有真正还在跑的线程才拦。
+            def _busy(w):
+                if w is None or not hasattr(w, "isRunning"):
+                    return False
+                try:
+                    if not w.isRunning():
+                        return False
+                    return not (hasattr(w, "isFinished") and w.isFinished())
+                except RuntimeError:        # 底层对象已析构（C++ 侧删了）
+                    return False
+
             _p2 = getattr(self, "p2", None)
             _install_running = any(
-                w is not None and hasattr(w, "isRunning") and w.isRunning()
-                for w in (getattr(_p2, "worker", None),
-                          getattr(_p2, "_verify_worker", None)))
+                _busy(w) for w in (getattr(_p2, "worker", None),
+                                   getattr(_p2, "_verify_worker", None)))
             busy = _install_running or any(
-                getattr(self, a, None) is not None
-                and hasattr(getattr(self, a), "isRunning")
-                and getattr(self, a).isRunning()
+                _busy(getattr(self, a, None))
                 for a in ("_scan_worker", "_verify_worker"))
             if busy:
                 QMessageBox.information(
@@ -1919,10 +2120,33 @@ class SetupWizard(QWizard):
                     "安装视网络约几分钟）。")
                 return   # 向导保持打开，不静默关闭
             self._prepare_result()
+            if not (self.setup_result and self.setup_result.get("comfyui_path")):
+                # 安装页自己攒好了结果（p2.result_data）→ 直接采用。
+                # 2026-12-07：原来这里只看 _prepare_result，安装分支若时序错开就
+                # 组装不出结果 → 下面静默 reject()，客户看到的就是「点完成没反应、
+                # 实例也没加上」。
+                _rd = getattr(_p2, "result_data", None) or {}
+                if _rd.get("comfyui_path"):
+                    self.setup_result = dict(_rd)
             if self.setup_result and self.setup_result.get("comfyui_path"):
                 super().done(r)
                 return
-            super().reject()
+            # 组装不出结果就明说，别静默关掉（静默 = 用户以为按钮坏了）
+            from app.ui import log_export
+            log_export.show_error(
+                self, "ComfyHub",
+                "没有拿到可添加的实例信息（安装结果为空）。",
+                "请点「< 上一步」确认安装位置后重新点「完成」。\n"
+                "如果环境其实已经装好，可以直接在主界面「添加 ComfyUI」里选中该目录。",
+                hint="这就是「装完了点完成没反应」那种情况；导出的日志包能看出"
+                     "安装流程停在哪一步。",
+                incident={
+                    "where": "一键安装向导 · 点「完成」时组装实例失败",
+                    "summary": "setup_result 为空 / 缺 comfyui_path",
+                    "detail": f"setup_result = {getattr(self, 'setup_result', None)}\n"
+                              f"p2.result_data = "
+                              f"{getattr(getattr(self, 'p2', None), 'result_data', None)}",
+                })
             return
         super().done(r)
 
@@ -2232,9 +2456,15 @@ class SetupWizard(QWizard):
             else:
                 self._started = False        # 允许重试（再点「下一步：修复」）
                 self.button(QWizard.BackButton).setEnabled(True)
-                QMessageBox.critical(
+                # 2026-12-07：修复失败是「猜不出原因」的典型现场——换成带导出
+                # 日志的弹窗，客户不用再去设置页翻，也不用只发一张截图。
+                from app.ui import log_export
+                log_export.show_error(
                     self, "修复失败",
-                    f"错误信息：\n{err}\n\n详情见日志（帮助/日志目录），可返回重试。")
+                    "环境修复没有完成。",
+                    str(err or ""),
+                    hint="可以点「< 上一步」重试；反复失败请把日志包发给我。",
+                    incident=self._incident_of("修复模式 · 修复计划执行失败", err))
             return
         if ok:
             res["name"] = self.ed_name.text().strip()
@@ -2243,5 +2473,9 @@ class SetupWizard(QWizard):
             self.button(QWizard.FinishButton).setEnabled(True)
             self.button(QWizard.CancelButton).setEnabled(False)
         else:
-            QMessageBox.critical(self, "安装失败", f"错误信息：\n{err}\n\n详情见日志，可修复后重试。")
+            from app.ui import log_export
+            log_export.show_error(
+                self, "安装失败", "ComfyUI 环境没有装完。", str(err or ""),
+                hint="可以点「< 上一步」改安装位置后重试；反复失败请把日志包发给我。",
+                incident=self._incident_of("一键安装向导 · 安装流程失败", err))
             self.button(QWizard.BackButton).setEnabled(True)

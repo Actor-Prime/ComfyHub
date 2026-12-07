@@ -244,6 +244,10 @@ def main():
     check("设置页有「导出日志包…」按钮", "导出日志包…" in labels, str(labels)[:200])
 
     target = os.path.join(root, "out", "ui.zip")
+    # ★ 必须先删：上次运行留下的 zip 会让下面的等待循环第一次就 break，
+    #   读到的是上一轮的包（2026-12-07 实测：误报「UI 导出缺控制台行」）
+    if os.path.isfile(target):
+        os.remove(target)
     orig_pick = sp.QFileDialog.getSaveFileName
     orig_exec = sp.QMessageBox.exec
     sp.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (target, ""))
@@ -264,6 +268,11 @@ def main():
         check("UI 导出包含控制台内存行",
               "ui-line-from-console" in ui_entries.get("05_控制台_本次会话.log", ""))
         check("UI 导出包含清单", "00_清单.txt" in ui_entries)
+        _inc = ui_entries.get("06_现场.txt", "")
+        check("UI 导出带「现场」文件", bool(_inc), str(sorted(ui_entries.keys()))[:200])
+        check("现场写明从设置页导出", "设置 · 关于 · 手动导出" in _inc, _inc[:120])
+        check("清单顶部含现场摘要", "设置 · 关于 · 手动导出"
+              in ui_entries.get("00_清单.txt", ""))
     w.deleteLater()
 
     print(f"\n结果：{PASS} 通过，{FAIL} 失败")
