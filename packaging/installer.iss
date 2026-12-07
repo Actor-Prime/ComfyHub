@@ -6,7 +6,7 @@
 ; ============================================================
 
 #define MyAppName "ComfyHub"
-#define MyAppVersion "0.8.54"   ; 与 app/config.py 的 APP_VERSION 保持一致
+#define MyAppVersion "0.8.55"   ; 与 app/config.py 的 APP_VERSION 保持一致
 #define MyAppPublisher "Starmore"
 #define MyAppExeName "ComfyHub.exe"
 

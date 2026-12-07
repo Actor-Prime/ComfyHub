@@ -27,10 +27,15 @@ def accel_backend(hip: str = "", cuda: str = "") -> str:
 
     hip 优先：理论上二者互斥，真撞上了按 ROCm 记（ROCm 构建才带 HIP 运行时，
     带 hip 的 torch 一定不是 CUDA 构建）。
+
+    2026-12-07：CPU 版 torch 的 `torch.version.cuda` 是 None，取出来会被写成
+    字符串 "cpu"，原来只看"非空"就判成 CUDA —— AMD 机器上第 3 项又冒出
+    「CUDA cpu 已装」，正是客户投诉过的"把我当 N 卡"。
     """
     if str(hip or "").strip():
         return ROCM
-    if str(cuda or "").strip():
+    c = str(cuda or "").strip().lower()
+    if c and c not in ("cpu", "none", "false", "0"):
         return CUDA
     return CPU
 
@@ -79,12 +84,14 @@ def driver_desc(vendor: str) -> str:
 # ---------------- 检测结果文案 ----------------
 def accel_result(ver: str = "", hip: str = "", cuda: str = "",
                  device: str = "", usable: bool = False,
-                 vendor: str = "none") -> str:
+                 vendor: str = "none", fail_reason: str = "") -> str:
     """第 3 项的状态文案（徽章里直接显示这个）
 
     · ROCm 环境 → 「ROCm 7.14.0 可用（AMD Radeon 780M Graphics）」
     · CPU 版 torch + AMD 卡 → 明确点名「是 CPU 版 + 可装 ROCm 版」，
       否则客户只看到「仅 CPU」，不知道点「修复」能换成 ROCm
+    · fail_reason（2026-12-07）：上次 ROCm 尝试失败过 → 直接说清「没装上，
+      但可以继续用」，别让客户以为环境是坏的、反复点修复
     """
     b = accel_backend(hip, cuda)
     ver = str(ver or "").strip() or "?"
@@ -100,6 +107,9 @@ def accel_result(ver: str = "", hip: str = "", cuda: str = "",
             return f"CUDA {c} 可用（{dev}）" if dev else f"CUDA {c} 可用"
         return f"CUDA {c} 已装，显卡不可用（仅 CPU）"
     if str(vendor or "").lower() == "amd":
+        if fail_reason:
+            return (f"仅 CPU（AMD 加速上次没装上：{fail_reason}）"
+                    "—— 可继续使用，点「修复」可再试")
         return f"仅 CPU（torch {ver} 是 CPU 版）→ 可装 ROCm 版"
     return f"仅 CPU（torch {ver} 是 CPU 版）"
 

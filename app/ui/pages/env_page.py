@@ -102,8 +102,17 @@ class DetectWorker(QThread):
                 backend = env_probe.backend_of_vendor(vendor)
             self.sig_backend.emit(backend)
             self.sig_item.emit(2, torch_ver, torch_ver != "未安装")
+            # 上次 ROCm 失败过就直说「没装上、但能用」，别让客户以为环境坏了
+            # 反复点修复（2026-12-07 客户 780M：修完回列表还是红项，又点又失败）
+            _fail = ""
+            try:
+                from app.bootstrap import rocm_recent_failure
+                _fail = str((rocm_recent_failure() or {}).get("reason") or "")
+            except Exception:                # noqa: BLE001
+                _fail = ""
             self.sig_item.emit(
-                3, env_probe.accel_result(torch_ver, hip, cuda, dev, usable, vendor),
+                3, env_probe.accel_result(torch_ver, hip, cuda, dev, usable,
+                                          vendor, fail_reason=_fail),
                 env_probe.accel_ok(usable))
         except Exception as e:
             self.sig_backend.emit(env_probe.backend_of_vendor(vendor))
@@ -151,6 +160,9 @@ class FixDialog(QDialog):
     # 暂停/取消，也没有任何「正在续传」的迹象。这里补按钮，由页面去 stop()。
     sig_pause = Signal()
     sig_cancel = Signal()
+    # 2026-12-07 客户 780M：「修复完没有完成按钮，也没有重试按钮」——窗口停在
+    # 100% 只能关掉，想再试一次得回列表重新找那一行。这里直接给出口。
+    sig_retry = Signal()
 
     def __init__(self, title, parent=None):
         super().__init__(parent)
@@ -227,7 +239,18 @@ class FixDialog(QDialog):
         self.b_logs.clicked.connect(self._on_export_logs)
         self.b_logs.setVisible(False)
         row.addWidget(self.b_logs)
+        # 失败/降级时给「再试一次」：原来只能关掉窗口、回列表重新找那一行
+        self.b_retry = QPushButton("再试一次")
+        self.b_retry.setToolTip("按同样的设置重跑这次修复（已下载的部分会续传）")
+        self.b_retry.clicked.connect(self._on_retry_clicked)
+        self.b_retry.setVisible(False)
+        row.addWidget(self.b_retry)
         v.addLayout(row)
+
+    def _on_retry_clicked(self):
+        self.b_retry.setEnabled(False)
+        self.lb_head.setText("准备重试…")
+        self.sig_retry.emit()
 
     def _on_export_logs(self):
         from app.ui import log_export
@@ -290,6 +313,7 @@ class FixDialog(QDialog):
         self.dl.set_waiting("")
         try:
             self.b_logs.setVisible(False)
+            self.b_retry.setVisible(False)
         except Exception:                # noqa: BLE001
             pass
 
@@ -351,6 +375,12 @@ class FixDialog(QDialog):
         if info is not None:
             line = self._tracker.update(info["name"], info["cur"],
                                        info["total"], info["pct"])
+            # 2026-12-07：`[缓存]` / `[本地]` 是 bootstrap 带出来的语义标记
+            # （这个包没下载，直接从本地就绪）。tracker 重拼整行会把它丢掉，
+            # 客户就分不清「下载完成」和「本来就有，没花流量」。补回去。
+            _tag = re.search(r"\[(缓存|本地)\]", text)
+            if _tag:
+                line += " · " + _tag.group(1)
             # 上一行也是进度行、且还是同一个文件 → 覆盖它，而不是再追加一行
             if self._last_is_prog and self._prog_name == info["name"]:
                 self._rewrite_last_line(line)
@@ -428,7 +458,13 @@ class FixDialog(QDialog):
         # 「关闭」永远可点：客户 2026-12-07 反馈「装完了关不掉」—— 收尾路径
         # （暂停/取消/失败）里任何一处把它禁用，都等于把窗口钉死在屏幕上。
         self.b_close.setEnabled(True)
-        self.pb.setProperty("status", "ok" if ok else "fail")
+        self.b_retry.setEnabled(True)
+        # ★ 2026-12-07 客户 780M：「修复完没有完成按钮，也没有重试按钮」。
+        #   更根本的问题是——ROCm 没装成、回退装了 CPU 版，这里却显示「✅ 完成」，
+        #   客户以为修好了，回列表一看还是「修复」按钮，于是反复点、反复失败。
+        #   msg 形如「torch cpu · 源里没有适配当前 Python 的轮子」，据此认出降级态。
+        degraded = bool(ok) and "torch cpu" in str(msg)
+        self.pb.setProperty("status", "ok" if ok and not degraded else "fail")
         self.pb.style().unpolish(self.pb)
         self.pb.style().polish(self.pb)
         if ok:
@@ -437,11 +473,15 @@ class FixDialog(QDialog):
             self.dl.set_done(str(msg)[:60])
         else:
             self.dl.set_idle()
-        self.lb_head.setText(("✅ 完成：" if ok else "❌ 失败：") + str(msg)[:150])
-        self.b_close.setText("关闭")
-        # 失败才给「导出日志」：成功的人不需要多一个按钮
+        if degraded:
+            self.lb_head.setText("⚠️ 已装 CPU 版（显卡加速未启用）：" + str(msg)[:130])
+        else:
+            self.lb_head.setText(("✅ 完成：" if ok else "❌ 失败：") + str(msg)[:150])
+        # 成功且真装上了 → 「完成」（这就是客户找的那个按钮）；其余都给重试出口
+        self.b_close.setText("完成" if (ok and not degraded) else "关闭")
         try:
-            self.b_logs.setVisible(not ok)
+            self.b_logs.setVisible(not ok or degraded)
+            self.b_retry.setVisible(not ok or degraded)
         except Exception:                # noqa: BLE001
             pass
         self.add(("完成：" if ok else "失败：") + str(msg))
@@ -595,6 +635,15 @@ class FixWorker(QThread):
         """
         s = str(txt or "").strip()
         if not s:
+            return
+        # 2026-12-07（客户第四次现场）：bootstrap 现在会把「缓存 / 本地 wheel
+        # 已就绪」也发过来，格式是完整的 `↓ 文件名: x/y MB (p%) [缓存]`。
+        # 这种行自带文件名，原样进日志区即可；**不能推顶部总进度** ——
+        # 它不是下载进度，第一个缓存包就会把总条顶到 92%，后面全卡在那儿。
+        _full = dl_progress.parse_line(s)
+        if _full is not None:
+            self._set_stage(4)
+            self.sig_log.emit(s)
             return
         # 顶部这一行是 UI 字体（不是等宽字体）：_ProgFeed 拼的 ░（U+2591）
         # 在部分字体里缺字，实测渲染成空方框 ▯▯▯▯▯ —— 把 bar 段剥掉，只留
@@ -886,8 +935,12 @@ class EnvPage(QWidget):
             pass
 
     # ---------- 一键修复 ----------
-    def _start_fix(self, idx, kind):
-        """点「修复」→ 后台跑 bootstrap 的安装函数，进度刷到状态标签上"""
+    def _start_fix(self, idx, kind, reuse_dlg: bool = False):
+        """点「修复」→ 后台跑 bootstrap 的安装函数，进度刷到状态标签上
+
+        reuse_dlg（2026-12-07）：窗口里的「再试一次」复用同一个窗口 —— 客户刚看
+        完的日志不能因为重试就被清空，否则失败现场又没了。
+        """
         if self._fixing:
             # 已在修复中：绝不起第二个线程（两个 pip 同时动同一个 site-packages
             # 会把环境装坏），只把进度窗口叫回来
@@ -914,14 +967,28 @@ class EnvPage(QWidget):
         self.fix_btns[idx].setEnabled(False)
         self.rows[idx].setText("修复中…")
         # 进度窗口：pip 输出逐行灌进去，用户能看见走到哪一步
-        self._fix_dlg = FixDialog(
-            "正在修复：" + env_probe.fix_title(idx, self._backend), self)
-        self._fix_dlg.sig_hidden.connect(self._on_fix_hidden)
-        self._fix_dlg.sig_pause.connect(lambda: self._stop_fix("pause"))
-        self._fix_dlg.sig_cancel.connect(lambda: self._stop_fix("cancel"))
-        self._fix_dlg.show()
+        dlg = getattr(self, "_fix_dlg", None) if reuse_dlg else None
+        if dlg is None:
+            dlg = FixDialog(
+                "正在修复：" + env_probe.fix_title(idx, self._backend), self)
+            dlg.sig_hidden.connect(self._on_fix_hidden)
+            dlg.sig_pause.connect(lambda: self._stop_fix("pause"))
+            dlg.sig_cancel.connect(lambda: self._stop_fix("cancel"))
+            dlg.sig_retry.connect(self._on_fix_retry)
+            self._fix_dlg = dlg
+            dlg.show()
+        else:
+            dlg.reset_running()      # 同一个窗口接着跑，之前的日志留着
+            dlg.show()
         self._set_fixview("⏳ " + T("修复进行中"))
-        self._launch_fix_worker(idx, kind, self._fix_dlg)
+        self._launch_fix_worker(idx, kind, dlg)
+
+    def _on_fix_retry(self):
+        """修复窗口里的「再试一次」（2026-12-07 客户 780M 反馈缺这个出口）"""
+        idx, kind = getattr(self, "_last_fix", (None, ""))
+        if idx is None or self._fixing:
+            return
+        self._start_fix(idx, kind, reuse_dlg=True)
 
     def _launch_fix_worker(self, idx, kind, dlg):
         """起修复线程并接线（首次修复与「继续修复」共用）"""
@@ -1006,17 +1073,28 @@ class EnvPage(QWidget):
             dlg.finish(ok, msg)
         if idx < len(self.fix_btns):
             self.fix_btns[idx].setEnabled(True)
+        # 降级（ROCm 没装上、回退 CPU 版）既不是成功也不是失败：
+        # 显示「✅ 修复完成」会让客户以为加速已启用，回列表一看还是修复按钮。
+        degraded = bool(ok) and "torch cpu" in str(msg)
         # 入口按钮留在页面上：完成/失败都能点回去看完整日志
-        self._set_fixview(("✅ " + T("修复完成")) if ok else ("❌ " + T("修复失败")),
-                          "success" if ok else "danger")
+        if degraded:
+            self._set_fixview("⚠️ " + T("已装 CPU 版（加速未启用）"), "danger")
+        else:
+            self._set_fixview(("✅ " + T("修复完成")) if ok else ("❌ " + T("修复失败")),
+                              "success" if ok else "danger")
         name = env_probe.fix_title(idx, self._backend)
         if not ok:
             self.rows[idx].setText(f"修复失败：{msg}"[:60])
             QMessageBox.warning(self, "修复失败", str(msg)[:500])
         # 用户已经把进度窗关到后台 → 必须主动提示，别让他以为还在装
         if not visible:
-            body = (f"修复完成 —— 点「{T('修复进度')}」查看日志" if ok
-                    else f"修复失败：{str(msg)[:60]}")
+            if degraded:
+                body = (f"已装 CPU 版，加速未启用 —— 点「{T('修复进度')}」"
+                        "看日志或重试")
+            elif ok:
+                body = f"修复完成 —— 点「{T('修复进度')}」查看日志"
+            else:
+                body = f"修复失败：{str(msg)[:60]}"
             if self.window().isVisible():
                 try:
                     from app.ui.toast import show_toast

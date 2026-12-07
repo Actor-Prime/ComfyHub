@@ -280,6 +280,11 @@ def fallback_reason(lines) -> str:
         ("没有匹配当前 Python 的 Windows torch 轮子",
          "ROCm 源里没有适配当前 Python 版本的轮子"),
         ("没有 HIP 运行时", "ROCm 包装上了但 HIP 运行时没生效（等于还是 CPU）"),
+        # 必须排在笼统的 "No matching distribution" 前面：客户 780M 现场报的就是
+        # 「No matching distribution found for rocm==7.14.0a...」，真实原因是
+        # torch 的 ROCm 版依赖 AMD 的 rocm 运行时包，而依赖是从 PyPI 镜像解析的。
+        ("No matching distribution found for rocm",
+         "ROCm 运行时包（rocm）没装上——AMD 源不通或版本对不上"),
         ("安装后自检失败", "torch 导入崩溃（多为磁盘空间不足或文件损坏）"),
         ("索引失败", "读不到 ROCm 索引（网络不通）"),
         ("No matching distribution", "源里没有适配当前 Python 的轮子"),
@@ -1455,6 +1460,24 @@ def install_manager_deps(comfyui_path: str, python_exe: str, log=print,
 # （行尾 \n 单独成行，不会像 \r 单行重绘那样阻塞 readline）
 _PROG_RE = re.compile(r"Progress\s+(\d+)\s+of\s+(\d+)\s*$")
 
+# 2026-12-07（客户 780M 第四次现场）：pip 从**本地缓存 / 本地文件**装包时
+# 一个字节都不下载，自然不会输出任何 `Progress` 行 —— 修复窗口的日志区里
+# 就只有一屏 `Requirement already satisfied` / `Using cached` 文字，
+# 进度条一直停在 0%。客户的原话是「命令行里面也没有命令行的进度条」。
+# 客户日志（repair_20261207_214236.log）里 537 行、`↓` 行 0 条，就是这个原因。
+# 这里把「包已就绪」也变成一条进度事件，让每个包都留下一条看得见的条。
+_RE_CACHED = re.compile(r"^Using cached\s+(\S+\.whl)\s*\(([\d.]+)\s*([KMG])B\)")
+_RE_DOWNLOADING = re.compile(r"^Downloading\s+(\S+\.whl)\s*\(([\d.]+)\s*([KMG])B\)")
+_RE_PROCESSING = re.compile(r"^(?:Processing|Installing)\s+(.+?\.whl)\s*$")
+
+
+def _mb_of(value: str, unit: str) -> float:
+    """`(126.7, 'M')` → 126.7 MB（KB/G 统一换算成 MB）"""
+    try:
+        return float(value) * {"K": 1 / 1024.0, "M": 1.0, "G": 1024.0}[unit]
+    except (TypeError, ValueError, KeyError):
+        return 0.0
+
 
 class _ProgFeed:
     """把 pip raw 模式的字节进度节流成单行进度文案。
@@ -1566,6 +1589,28 @@ def pip_install(python_exe: str, pkgs: list, index_url: str, log=print,
             continue
         tail = (tail + [line])[-12:]
         log("  " + line[:160])
+        # 包级进度事件（见 _RE_CACHED 注释）：缓存 / 本地 wheel 没有字节进度，
+        # 但客户要能看见「这个包已经就绪」。放在 log 之后 —— 日志里先出现
+        # `Downloading xxx.whl` 文字、再出现条，紧随其后的真实进度行才能
+        # 原地刷新那一条，而不是在条上面再插一行。
+        if prog:
+            _mc = _RE_CACHED.match(line)
+            _md = None if _mc else _RE_DOWNLOADING.match(line)
+            _mp = None if (_mc or _md) else _RE_PROCESSING.match(line)
+            if _mc:
+                _sz = _mb_of(_mc.group(2), _mc.group(3))
+                prog("↓ %s: %.1f/%.1f MB (100%%) [缓存]" % (_mc.group(1), _sz, _sz))
+            elif _md:
+                _sz = _mb_of(_md.group(2), _md.group(3))
+                prog("↓ %s: 0.0/%.1f MB (0%%)" % (_md.group(1), _sz))
+            elif _mp:
+                _f = _mp.group(1)
+                try:
+                    _sz = os.path.getsize(_f) / 1048576.0
+                except OSError:
+                    _sz = 0.0
+                prog("↓ %s: %.1f/%.1f MB (100%%) [本地]"
+                     % (os.path.basename(_f), _sz, _sz))
     ok = proc.returncode == 0
     if not ok:
         log("❌ pip 退出码: {}（最后输出见上）".format(proc.returncode))
@@ -2009,7 +2054,19 @@ def install_torch(python_exe: str, variant: str, log=print,
                     return False
             wheel_paths.append(dest)
         _uninstall_old()
-        if not pip_install(python_exe, wheel_paths, mirror, log=log, prog=prog):
+        # ★ 2026-12-07 客户 780M 真凶：ROCm 的 torch wheel 依赖 `rocm==<版本>`
+        #   运行时包，**只在 AMD 源里有**。原来这里用 PyPI 镜像解析依赖，
+        #   镜像里恰好有个同名无关包 `rocm 0.1.0`，于是 pip 报
+        #   「Could not find a version that satisfies rocm==7.14.0a20260611
+        #   (from versions: 0.1.0)」→ 整条 ROCm 安装判失败 → 回退 CPU。
+        #   客户看到的就是「一直装 CPU 版、点重试也没用」，而 wheel 其实早就下好了。
+        #   修法：主索引仍用镜像（filelock/sympy 等依赖在那儿），AMD 源加为额外索引
+        #   供 `rocm` 包解析。
+        _extra = list(force_flags)
+        if rocm:
+            _extra += ["--extra-index-url", idx]
+        if not pip_install(python_exe, wheel_paths, mirror, log=log,
+                           prog=prog, extra=_extra or None):
             return False
         return _torch_post_check(python_exe, variant, log)
 
@@ -2172,6 +2229,58 @@ def install_torch_for_gpu(python_exe: str, mirror: str,
             "hip": hip, "gpu": gpu, "rocm": plan, "reason": why}
 
 
+_TORCH_REQ_RE = re.compile(
+    r"^\s*(torch|torchvision|torchaudio)\s*(?:\[[^\]]*\])?\s*(?:[<>=!~].*)?$",
+    re.IGNORECASE)
+
+
+def _torch_importable(python_exe: str) -> bool:
+    """解释器里 torch 能不能 import（拿不准就当没装，走老路）"""
+    try:
+        r = run([python_exe, "-c", "import torch"],
+                capture_output=True, text=True, timeout=120)
+        return r.returncode == 0
+    except Exception:                       # noqa: BLE001
+        return False
+
+
+def _req_without_torch(req_path: str, log=print) -> str | None:
+    """把 requirements.txt 里 torch 三件套剔掉，返回临时文件路径（没得剔返回 None）
+
+    2026-12-07（客户 780M，日志包实锤）：
+        Collecting torch (from -r requirements.txt (line 4))
+        Using cached torch-2.15.0-cp313-cp313-win_amd64.whl (126.7 MB)
+    他先修「加速」装上 ROCm 版，再修「依赖」，这一行又把镜像里的 CPU 版
+    装回去 —— 界面说"修好了"，实际加速没了，于是反复投诉「还是 CPU 版」。
+    torch 的变体（cuXXX / rocm-gfxXXXX）由专门的加速步骤选，requirements
+    里那行 `torch` 只会把结果打回 CPU，必须跳过。
+    """
+    try:
+        with open(req_path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    kept, dropped = [], []
+    for ln in lines:
+        s = ln.strip()
+        if s and not s.startswith("#") and _TORCH_REQ_RE.match(s):
+            dropped.append(s)
+        else:
+            kept.append(ln)
+    if not dropped:
+        return None
+    import tempfile
+    try:
+        fd, tmp = tempfile.mkstemp(prefix="comfyhub_req_", suffix=".txt")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(kept) + "\n")
+    except OSError:
+        return None
+    log("已装 torch —— requirements 里的 {} 跳过（避免被镜像的 CPU 版覆盖）"
+        .format("、".join(dropped)))
+    return tmp
+
+
 def install_comfyui_requirements(python_exe: str, comfyui_path: str, log=print,
                                  mirror: str = PYPI_MIRRORS["阿里云"],
                                  prog=None) -> bool:
@@ -2184,27 +2293,40 @@ def install_comfyui_requirements(python_exe: str, comfyui_path: str, log=print,
     提示：缺包（镜像未同步）≠ 网络问题，别再一律误报「网络中断」。
     """
     req = os.path.join(comfyui_path, "requirements.txt")
+    # 2026-12-07：torch 已经装好（尤其是 ROCm/CUDA 版）时，requirements 里
+    # 那行 `torch` 会把镜像里的 CPU 版装回来，覆盖掉加速版。跳过它。
+    tmp_req = None
+    if _torch_importable(python_exe):
+        tmp_req = _req_without_torch(req, log=log)
+    use_req = tmp_req or req
     order = [mirror] + [u for u in PYPI_MIRRORS.values() if u != mirror]
     missing_pkg = False          # 是否观察到「镜像缺包」特征
-    for i, url in enumerate(order):
-        if i:
-            log("⚠️ {}：{}".format(
-                "首次安装失败，自动换镜像重试" if i == 1
-                else "仍失败，继续换镜像重试", url))
-        # 收集本次 pip 输出，仅用于失败后的错误分类（日志行为不变）
-        seen: list = []
+    try:
+        for i, url in enumerate(order):
+            if i:
+                log("⚠️ {}：{}".format(
+                    "首次安装失败，自动换镜像重试" if i == 1
+                    else "仍失败，继续换镜像重试", url))
+            # 收集本次 pip 输出，仅用于失败后的错误分类（日志行为不变）
+            seen: list = []
 
-        def _cap(line, _buf=seen):
-            _buf.append(str(line))
-            log(line)
+            def _cap(line, _buf=seen):
+                _buf.append(str(line))
+                log(line)
 
-        if pip_install(python_exe, ["-r", req], url, log=_cap, prog=prog):
-            return True
-        blob = "\n".join(seen)
-        # pip 缺包特征：整包 404 / 该版本不存在（网络故障不会出现这两句）
-        if ("No matching distribution" in blob
-                or "from versions: none" in blob):
-            missing_pkg = True
+            if pip_install(python_exe, ["-r", use_req], url, log=_cap, prog=prog):
+                return True
+            blob = "\n".join(seen)
+            # pip 缺包特征：整包 404 / 该版本不存在（网络故障不会出现这两句）
+            if ("No matching distribution" in blob
+                    or "from versions: none" in blob):
+                missing_pkg = True
+    finally:
+        if tmp_req:
+            try:
+                os.remove(tmp_req)
+            except OSError:
+                pass
     if missing_pkg:
         log("❌ 依赖安装失败：PyPI 镜像未同步该依赖包（非网络问题，已试过全部"
             "镜像）。可稍后重试，或直接点「再次检测」重走本步。")

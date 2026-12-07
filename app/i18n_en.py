@@ -952,6 +952,11 @@ EN_DICT = {
     # ---- AMD 加速失败后的降级出路（2026-12-07）----
     "继续（先用 CPU）▶": "Continue (CPU for now) \u25b6",
     "🔄 再试一次": "🔄 Try again",
+    "再试一次": "Try again",
+    "已装 CPU 版（加速未启用）": "CPU build installed (acceleration off)",
+    "按同样的设置重跑这次修复（已下载的部分会续传）":
+        "Re-run this repair with the same settings (downloaded parts resume)",
+    "准备重试…": "Preparing retry\u2026",
     # ---- 失败现场弹窗（2026-12-07）----
     "安装失败": "Install failed",
     "环境修复没有完成。": "The environment repair did not finish.",

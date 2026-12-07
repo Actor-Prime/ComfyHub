@@ -892,6 +892,23 @@ class _LogPage(QWizardPage):
         写进安装日志只会灌爆文件；关键节点行仍走 _on_log 正常落盘）。"""
         import html as _html
         from PySide6.QtGui import QTextCursor
+        # 2026-12-07：pip 包级事件「↓ 文件名: x/y MB (p%)」（缓存 / 本地 wheel
+        # 不下载也要有进度）。这种行自带文件名 → 必须**新起一行**，
+        # 不能走下面的原地替换：连续几个包会互相覆盖，日志里只剩最后一条。
+        try:
+            from app import dl_progress as _dp2
+            _i = _dp2.parse_line(msg or "")
+            if _i is not None:
+                self.dl.set_download(_i["name"], _i["cur"], _i["total"], _i["pct"])
+                _c0, _b0 = self._log_css(msg)
+                _w0 = "font-weight:bold;" if _b0 else ""
+                self.log.appendHtml(
+                    f'<span style="color:{_c0};{_w0}">{_html.escape(msg)}</span>')
+                self._prog_on = False
+                self.log.moveCursor(QTextCursor.End)
+                return
+        except Exception:                    # noqa: BLE001
+            pass                             # 显示问题绝不影响安装
         # 同步常驻条（2026-12-06）：`↓ 27% ██████░░░░ 32.5/120.9 MB 30 KB/s`
         try:
             _m = re.search(r"↓\s*([\d.]+)\s*%.*?([\d.]+)/([\d.]+)\s*(MB|KB|B)\b", msg or "")
