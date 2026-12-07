@@ -64,8 +64,10 @@ check("2d 什么都没有时给可读兜底", _r and _r != "", _r)
 
 # ---------------------------------------------------------------- 3. 780M 仍走 ROCm
 plan = bs.rocm_plan(_Gpu())
-check("3a 780M 走家族冒充 gfx1100", plan.get("variant") == "rocm-gfx1100", str(plan))
-check("3b 780M 注入 HSA_OVERRIDE=11.0.0", plan.get("hsa") == "11.0.0", str(plan))
+check("3a 780M 用原生 device 包 gfx1103",
+      plan.get("variant") == "rocm-gfx1103", str(plan))
+check("3b 780M 不再需要 HSA 伪装（原生内核）",
+      not plan.get("hsa") and plan.get("multiarch") is True, str(plan))
 check("3c 780M 标记为「非官方支持」", plan.get("native") is False, str(plan))
 check("3d N 卡不会被判成 ROCm",
       bs.rocm_plan(_Gpu(vendor="nvidia", arch="", name="RTX 4070")) == {})
@@ -103,7 +105,7 @@ try:
     info = bs.install_torch_for_gpu("C:/fake/python.exe", "https://pypi.org/simple",
                                     log=_logs.append)
     text = "\n".join(_logs)
-    check("4a 先尝试 ROCm 再回退 CPU", _calls[:2] == ["rocm-gfx1100", "cpu"], str(_calls))
+    check("4a 先尝试 ROCm 再回退 CPU", _calls[:2] == ["rocm-gfx1103", "cpu"], str(_calls))
     check("4b 回退日志带根因（磁盘 6.0 GB）", "6.0 GB" in text, text[-200:])
     check("4c 回退日志明确「加速未启用」", "未启用" in text, text[-200:])
     check("4d AMD 机器上的日志**不出现**「完成（CUDA）」",
@@ -114,7 +116,7 @@ try:
     # 2026-12-07：客户只截一张图就够定位 —— 诊断块必须自带卡型/方案/处置
     check("4f 诊断块给出显卡与架构", "AMD 加速诊断" in text and "780M" in text, text[-300:])
     check("4g 诊断块给出 ROCm 方案与源",
-          "rocm-gfx1100" in text and "rocm.nightlies.amd.com" in text, text[-300:])
+          "rocm-gfx1103" in text and "stable.repo.amd.com" in text, text[-300:])
     check("4h 诊断块给出处置（磁盘不足→清空间）", "清出约 10 GB" in text, text[-300:])
 finally:
     bs.detect_gpu, bs.install_torch, bs.run = _orig
@@ -140,7 +142,7 @@ try:
     info2 = bs.install_torch_for_gpu("C:/fake/python.exe", "https://pypi.org/simple",
                                      log=_logs2.append)
     check("5a 已有可用 CPU 版 → 不再调 install_torch 装 cpu",
-          _calls2 == ["rocm-gfx1100"], str(_calls2))
+          _calls2 == ["rocm-gfx1103"], str(_calls2))
     check("5b 日志说明「跳过重装」",
           any("跳过重装" in x for x in _logs2), str(_logs2[-2:]))
 finally:
@@ -153,7 +155,7 @@ finally:
 import tempfile                     # noqa: E402
 
 _cmds = []
-_orig2 = (bs.run, bs.download_multi, bs._rocm_wheels_from_index, bs._free_gb)
+_orig2 = (bs.run, bs.pip_install, bs._free_gb)
 try:
     class _R2:
         stdout = ""
@@ -166,10 +168,15 @@ try:
         return _R2()
 
     bs.run = _run_rec
-    bs.download_multi = lambda *a, **k: False        # 模拟下载失败
-    bs._rocm_wheels_from_index = lambda *a, **k: [
-        ("torch-2.10.0+rocm7.12.0a20260128-cp313-cp313-win_amd64.whl",
-         "https://example.invalid/torch.whl", "")]
+    # 2026-12-08：gfx1100/gfx1103 走 AMD 多架构包（stable.repo.amd.com）。
+    # 第 1 段是 pip download，这里模拟它失败 —— 旧 torch 必须原地不动。
+    _pipcalls = []
+
+    def _pip_rec(*a, **k):
+        _pipcalls.append(k.get("subcmd", "install"))
+        return False
+
+    bs.pip_install = _pip_rec
     bs._free_gb = lambda p: 999.0                    # 跳过磁盘预检
     with tempfile.TemporaryDirectory() as td:
         ok6 = bs.install_torch("C:/fake/python.exe", "rocm-gfx1100",
@@ -177,8 +184,10 @@ try:
     check("6a 下载失败 → install_torch 返回 False", ok6 is False, str(ok6))
     check("6b 下载失败时没有执行 pip uninstall（旧 torch 保持可用）",
           not any("uninstall" in c for c in _cmds), str(_cmds))
+    check("6c 下载阶段用的是 pip download（不是 install）",
+          _pipcalls == ["download"], str(_pipcalls))
 finally:
-    (bs.run, bs.download_multi, bs._rocm_wheels_from_index, bs._free_gb) = _orig2
+    (bs.run, bs.pip_install, bs._free_gb) = _orig2
 
 # ---------------------------------------------------------------- 汇总
 bad = [r for r in RESULTS if not r[1]]

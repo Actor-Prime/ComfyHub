@@ -56,12 +56,14 @@ def t_rocm_plan():
     check("gfx1100 原生支持", bool(p) and p["variant"] == "rocm-gfx1100", str(p))
     check("gfx1100 无需 HSA 冒充", p.get("hsa") == "", str(p.get("hsa")))
     check("gfx1100 native=True", p.get("native") is True)
-    check("gfx1100 指向 gfx110X-all 源",
-          "gfx110X-all" in p.get("index", ""), p.get("index"))
+    # 2026-12-08：全部改走 AMD 官方多架构包（按架构拆 device wheel）
+    check("gfx1100 指向官方多架构源",
+          "stable.repo.amd.com" in p.get("index", ""), p.get("index"))
 
     p = B.rocm_plan(_gpu(arch="gfx1201", rocm_ok=True))
-    check("gfx1201 映射到 gfx120X-all 源",
-          bool(p) and "gfx120X-all" in p["index"], str(p))
+    check("gfx1201 用 device-gfx1201 多架构包",
+          bool(p) and p.get("multiarch") is True
+          and "stable.repo.amd.com" in p["index"], str(p))
     # variant 保留真实架构名（便于日志与排查），源才做归一
     check("gfx1201 variant 保留真实架构名",
           p["variant"] == "rocm-gfx1201", p.get("variant"))
@@ -69,17 +71,18 @@ def t_rocm_plan():
           B.amd_rocm_index("gfx1201") != "", B.amd_rocm_index("gfx1201"))
 
     p = B.rocm_plan(_gpu(arch="gfx1151", rocm_ok=True))
-    check("gfx1151（Strix Halo）走 gfx1151 源",
-          bool(p) and "gfx1151" in p["index"], str(p))
+    check("gfx1151（Strix Halo）用 device-gfx1151 多架构包",
+          bool(p) and p.get("multiarch") is True
+          and p.get("arch") == "gfx1151", str(p))
 
     # 家族冒充：gfx1103 = 780M/760M/740M，不在官方列表但同属 RDNA3
     p = B.rocm_plan(_gpu(arch="gfx1103", rocm_ok=False,
                          name="AMD Radeon(TM) 780M Graphics"))
     check("gfx1103 允许家族冒充", bool(p), str(p))
-    check("gfx1103 用 gfx1100 的 wheel",
-          p.get("variant") == "rocm-gfx1100", p.get("variant"))
-    check("gfx1103 必须带 HSA_OVERRIDE=11.0.0",
-          p.get("hsa") == "11.0.0", p.get("hsa"))
+    check("gfx1103 用原生 device-gfx1103（不再冒充 gfx1100）",
+          p.get("variant") == "rocm-gfx1103", p.get("variant"))
+    check("gfx1103 不需要 HSA 伪装（原生内核）",
+          p.get("hsa") == "" and p.get("multiarch") is True, str(p))
     check("gfx1103 标记为非原生", p.get("native") is False)
     check("gfx1103 note 里写明实验性", "实验" in p.get("note", ""), p.get("note"))
 

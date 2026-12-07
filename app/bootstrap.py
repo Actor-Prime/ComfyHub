@@ -115,6 +115,37 @@ _AMD_ROCM_INDEX = {
     "gfx1151": "https://rocm.nightlies.amd.com/v2/gfx1151/",
 }
 
+# ---------------------------------------------------------------- AMD 多架构包
+# 2026-12-08（客户 780M 第五次现场）：AMD 官方在 Windows 上改了发行方式 ——
+# 不再发「一个 torch 打天下」的 nightly，而是按 GPU 架构拆成
+# amd-torch-device-gfxXXXX，用 `torch[device-gfxXXXX]` extra 拉对应内核 +
+# ROCm 运行时（rocm[libraries] / rocm-sdk-*）。
+#
+# 这正好解释了客户那两次失败：老 nightly 里 torch 的 METADATA 写着
+#   Requires-Dist: rocm==7.14.0a20260611
+# 而 gfx110X-all 源里根本没有叫 rocm 的包（只有 torch/torchvision），
+# pip 必然 No matching distribution → 回退 CPU。**不是网络问题，是源本身缺依赖。**
+#
+# 新源实测（2026-12-08，本机直连 1.8s 响应）：
+#   · https://stable.repo.amd.com/rocm/whl-next/ 可达，102 个包
+#   · torch 的 METADATA 有 Provides-Extra: device-gfx1103，
+#     且 Requires-Dist: amd-torch-device-gfx1103 == 2.15.0+rocm10.2.0
+#   · 源自包含 filelock / sympy / networkx / jinja2 / fsspec / numpy / pillow
+#     / typing-extensions / setuptools —— 通用依赖不用另配镜像
+#   · 有 cp313-win_amd64 轮子，支持 Python 3.11~3.14（官方文档）
+#   · 体积：torch 109MB + device-gfx1103 50MB + device-gfx110x 307MB，
+#     比 nightly 的 3~5GB 小一个量级
+#   · 原生 gfx1103 内核 → **不需要 HSA_OVERRIDE_GFX_VERSION 伪装**
+_AMD_STABLE_INDEX = "https://stable.repo.amd.com/rocm/whl-next/"
+
+# 该源已发布的 torch device 架构（2026-12-08 抓取，28 个）
+_AMD_DEVICE_ARCHS = {
+    "gfx1010", "gfx1011", "gfx1012", "gfx1030", "gfx1031", "gfx1032",
+    "gfx1033", "gfx1034", "gfx1035", "gfx1036", "gfx1100", "gfx1101",
+    "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153",
+    "gfx1200", "gfx1201", "gfx1250", "gfx908", "gfx90a", "gfx942", "gfx950",
+}
+
 
 def amd_arch_of(name: str) -> tuple:
     """AMD 显卡商品名 → (gfx 架构, 是否在 Windows ROCm 支持列表)
@@ -218,6 +249,19 @@ def rocm_plan(gpu: "GpuInfo") -> dict:
     if not arch:
         return {}                       # 认不出架构就不猜（猜错=装个看不见显卡的 torch）
     native = bool(getattr(gpu, "rocm_ok", False))
+    # 2026-12-08：AMD 官方已发布 Windows「多架构包」。原本会走 ROCm 的卡
+    # （官方支持列表内 + 家族冒充表里的 gfx1103）现在优先用原生 device 包：
+    # 不需要 HIP SDK，也不需要 HSA_OVERRIDE_GFX_VERSION。
+    # RDNA2/RDNA1（rocm_ok=False 且不在冒充表）保持原样走 CPU —— 它们虽然也
+    # 有 device 包，但不在本次改动范围内，不扩大试验面。
+    if arch in _AMD_DEVICE_ARCHS and (native or arch in _ROCM_FAMILY_HACK):
+        note = "AMD 官方多架构包（device-%s，原生内核）" % arch
+        if not native:
+            note += "；该卡不在官方支持列表，实验性，需实测"
+        return {"arch": arch, "index": _AMD_STABLE_INDEX, "hsa": "",
+                "native": native, "variant": "rocm-" + arch,
+                "note": note, "multiarch": True}
+    # ---- 老路兜底：nightly + 家族冒充（AMD 尚未发 device 包的架构）----
     hsa = ""
     target = arch
     if not native:
@@ -503,7 +547,7 @@ class GpuInfo:
             if plan:
                 # 家族冒充的卡（gfx1103 核显）不能写成「官方支持」
                 tag = ("推荐 ROCm 加速" if plan["native"] else
-                       "可试 ROCm 加速（家族内核兼容，需实测）")
+                       "可试 ROCm 加速（官方 device 包，需实测）")
                 return (f"{self.name}（{kind}，{self.vram_mb}MB，{self.arch}）→ {tag}")
             if self.arch:
                 # 别写「用 DirectML 加速」：torch-directml 只有 cp312 轮子，
@@ -1537,15 +1581,18 @@ class _ProgFeed:
 
 def pip_install(python_exe: str, pkgs: list, index_url: str, log=print,
                 extra: list | None = None, timeout: int = 5400,
-                prog=None) -> bool:
+                prog=None, subcmd: str = "install") -> bool:
     """流式执行 pip：逐行实时输出（装依赖可能要几分钟，必须可见进度）。
     --retries/--timeout 限制单包卡顿；--progress-bar raw 输出逐行的
     `Progress <got> of <total>`（行尾 \n，不会像 \r 单行进度条阻塞读取）。
     prog 非 None：进度行经 _ProgFeed 节流渲染成单行进度文案交 prog 回调；
-    prog 为 None：进度行直接丢弃——旧调用点零改动，也不被 raw 输出刷屏。"""
+    prog 为 None：进度行直接丢弃——旧调用点零改动，也不被 raw 输出刷屏。
+
+    subcmd（2026-12-08）："download" 时走 `pip download`（配合 -d 只下不装），
+    用于「先下完再卸载旧 torch」—— 下载失败时旧环境必须原地不动。"""
     import subprocess as _sp
     import time as _time
-    cmd = [python_exe, "-s", "-m", "pip", "install", "--no-warn-script-location",
+    cmd = [python_exe, "-s", "-m", "pip", subcmd, "--no-warn-script-location",
            "--retries", "3", "--timeout", "60", "--progress-bar", "raw",
            "-i", index_url] + pkgs
     if extra:
@@ -1896,6 +1943,63 @@ def _torch_post_check(python_exe: str, variant: str, log=print) -> bool:
     return True
 
 
+def _install_torch_multiarch(python_exe: str, arch: str, variant: str,
+                             log=print, prog=None, control=None,
+                             wheels_dir: str | None = None) -> bool:
+    """AMD 官方多架构包安装（2026-12-08）
+
+    `torch[device-gfx1103]` 会带出该架构的内核包与 ROCm 运行时，全部来自
+    _AMD_STABLE_INDEX（源自带 filelock/sympy/numpy 等通用依赖，不用另配镜像）：
+        torch 109MB + amd-torch-device-gfx1103 50MB
+        + amd-torch-device-gfx110x 307MB + rocm-sdk-* 运行时
+    比 nightly 的 3~5GB 小一个量级，且**不需要 HSA_OVERRIDE_GFX_VERSION**。
+
+    **两段式**（2026-12-06 客户 30KB/s 的教训，不能违背）：
+      1. 先 `pip download` 把包全部下到 wheels 目录 —— 失败时旧 torch 原地不动
+      2. 下完才 uninstall + `--no-index --find-links` 本地装（秒装，不重复下载）
+    以前「先卸再下」的写法，一下失败机器上连能用的 CPU 版都没了。
+    """
+    pkgs = ["torch[device-%s]" % arch,
+            "torchvision[device-%s]" % arch,
+            "torchaudio"]
+    wdir = wheels_dir or os.path.join(os.path.dirname(python_exe), "wheels")
+    log("AMD 多架构包（官方源）：%s" % " + ".join(pkgs))
+    log("　　gfx %s 原生内核 —— 不需要 HIP SDK，也不需要 HSA_OVERRIDE_GFX_VERSION"
+        % arch)
+    log("　　源：%s（下载约 0.6~1.2 GB，比 nightly 的 3~5 GB 小得多）"
+        % _AMD_STABLE_INDEX)
+    try:
+        os.makedirs(wdir, exist_ok=True)
+    except OSError as e:
+        log("⚠️ 无法创建下载目录 %s（改用 pip 缓存）：%s" % (wdir, str(e)[:80]))
+        wdir = ""
+
+    # ---- 第 1 段：只下载，不动现有环境 ----
+    if wdir:
+        log("先下载到 %s（下载失败时旧 torch 保持可用）…" % wdir)
+        if not pip_install(python_exe, pkgs, _AMD_STABLE_INDEX, log=log,
+                           prog=prog, subcmd="download",
+                           extra=["-d", wdir], timeout=10800):
+            log("❌ 下载失败 —— 现有 torch 保持原样，可直接重试（已下的部分会复用）")
+            return False
+
+    # ---- 第 2 段：下完了才卸载 + 本地装 ----
+    log("卸载旧 torch 三件套（干净起装，防混装/防已满足跳过）…")
+    try:
+        run([python_exe, "-m", "pip", "uninstall", "-y",
+             "torch", "torchvision", "torchaudio"],
+            capture_output=True, text=True, timeout=600)
+    except Exception as e:                  # noqa: BLE001
+        log("⚠️ 卸载旧 torch 失败（继续尝试安装）：%s" % str(e)[:120])
+    extra = ["--no-index", "--find-links", wdir] if wdir else None
+    ok = pip_install(python_exe, pkgs, _AMD_STABLE_INDEX, log=log,
+                     prog=prog, extra=extra, timeout=10800)
+    if not ok:
+        log("❌ AMD 多架构包没装上（源不通，或该架构没有对应版本）")
+        return False
+    return _torch_post_check(python_exe, variant, log)
+
+
 def install_torch(python_exe: str, variant: str, log=print,
                   mirror: str = PYPI_MIRRORS["官方"], wheels_dir: str | None = None,
                   prog=None, control=None) -> bool:
@@ -1955,6 +2059,14 @@ def install_torch(python_exe: str, variant: str, log=print,
 
     if rocm:
         arch = str(variant).split("-", 1)[1]
+        # 2026-12-08：AMD 官方多架构包优先（见 _AMD_STABLE_INDEX 注释）。
+        # 这条路上包名带 extra、依赖 rocm[libraries]，与 nightly 完全不同，
+        # 所以直接交给 pip 解析，不走 _rocm_wheels_from_index 的手工下载
+        # （包名带 extra、文件名也不同，硬解析只会更脆）。
+        if arch in _AMD_DEVICE_ARCHS:
+            return _install_torch_multiarch(
+                python_exe, arch, variant, log=log, prog=prog, control=control,
+                wheels_dir=wheels_dir)
         idx = amd_rocm_index(arch)
         if not idx:
             log(f"❌ 未知的 ROCm 架构 {arch}（没有对应的 wheel 源）")
@@ -2111,8 +2223,12 @@ def install_torch_for_gpu(python_exe: str, mirror: str,
     log(f"显卡: {gpu.label}")
     if plan:
         log(f"后端: ROCm（{plan['note']}）")
-        log(f"开始安装 torch（{variant}），ROCm 包约 3~5GB（比 CUDA 版更大），"
-            "只从 AMD 官方源下载、无国内镜像，请耐心等待…")
+        if plan.get("multiarch"):
+            log("开始安装 torch（%s）—— AMD 官方多架构包，下载约 0.6~1.2 GB，"
+                "只从 AMD 官方源下载，请耐心等待…" % variant)
+        else:
+            log(f"开始安装 torch（{variant}），ROCm 包约 3~5GB（比 CUDA 版更大），"
+                "只从 AMD 官方源下载、无国内镜像，请耐心等待…")
         if plan["hsa"]:
             # 真正注入点在 app/process.py（每次启动按当前显卡动态判定），
             # 这里只把结论打进日志，方便用户对照排查

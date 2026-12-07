@@ -77,8 +77,15 @@ def main():
             calls.append({"pkgs": pkgs, "index": index_url,
                           "extra": kw.get("extra") or []}), True)[1]
 
-        ok = bs.install_torch("C:/fake/python.exe", "rocm-gfx1100",
-                              log=lambda *a: None, wheels_dir=wdir)
+        # 强制走 nightly 兜底分支（见文件头说明）
+        _had = "gfx1100" in bs._AMD_DEVICE_ARCHS
+        bs._AMD_DEVICE_ARCHS.discard("gfx1100")
+        try:
+            ok = bs.install_torch("C:/fake/python.exe", "rocm-gfx1100",
+                                  log=lambda *a: None, wheels_dir=wdir)
+        finally:
+            if _had:
+                bs._AMD_DEVICE_ARCHS.add("gfx1100")
         check("ROCm 本地 wheel 安装成功返回", ok is True, str(ok))
         check("只装了一次 pip", len(calls) == 1, str(len(calls)))
         if calls:

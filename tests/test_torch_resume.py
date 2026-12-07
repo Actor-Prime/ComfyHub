@@ -119,6 +119,10 @@ def _patch_bootstrap():
     bk.amd_rocm_index = lambda arch: "https://rocm.example/v2/%s/" % arch
     bk.pip_install = lambda *a, **k: True
     bk._torch_post_check = lambda *a, **k: True
+    # 强制走 nightly 兜底分支：多架构路径不经过 download_multi，
+    # 而本用例要覆盖的正是老路径的断点续传 / control 透传。
+    _orig["devarchs"] = set(bk._AMD_DEVICE_ARCHS)
+    bk._AMD_DEVICE_ARCHS.discard("gfx1100")
 
 
 def _restore_bootstrap():
@@ -127,6 +131,9 @@ def _restore_bootstrap():
                  ("dl", "download_multi"), ("pip", "pip_install"),
                  ("post", "_torch_post_check")):
         setattr(bk, v, _orig[k])
+    if "devarchs" in _orig:
+        bk._AMD_DEVICE_ARCHS.clear()
+        bk._AMD_DEVICE_ARCHS.update(_orig["devarchs"])
 
 
 _patch_bootstrap()

@@ -121,8 +121,9 @@ check("5b N 卡驱动过旧 → 红", not ok and "520" in t, t)
 t, ok = ep.driver_status(gpu("amd", arch="gfx1100", rocm_ok=True))
 check("5c AMD 官方支持 → 绿且写 ROCm", ok and "官方支持" in t and "ROCm" in t, t)
 t, ok = ep.driver_status(gpu("amd", arch="gfx1103", rocm_ok=False))
-check("5d 780M 家族内核 → 绿且说明需实测",
-      ok and "ROCm" in t and "gfx1100" in t and "实测" in t, t)
+# 2026-12-08：780M 改用官方 device-gfx1103 原生包，不再是 gfx1100 家族冒充
+check("5d 780M 原生 device 包 → 绿且说明需实测",
+      ok and "ROCm" in t and "gfx1103" in t and "实测" in t, t)
 check("5e 不再出现「非 N 卡」", "非 N 卡" not in t, t)
 t, ok = ep.driver_status(gpu("amd", arch="gfx1030", rocm_ok=False))
 check("5f RDNA2 → 红，如实说不支持", (not ok) and "不支持" in t and "ROCm" in t, t)
@@ -143,7 +144,7 @@ check("6b 不在 Windows 官方列表", official is False)
 g = GpuInfo(vendor="amd", name="AMD Radeon 780M Graphics", vram_mb=512,
             arch=arch, rocm_ok=official, is_igpu=True)
 plan = rocm_plan(g)
-check("6c 有家族内核方案", bool(plan) and plan.get("arch") == "gfx1100", plan)
+check("6c 有原生 device 方案", bool(plan) and plan.get("arch") == "gfx1103", plan)
 t, ok = ep.driver_status(g)
 check("6d 驱动项给绿 + ROCm 可试", ok and "ROCm" in t, t)
 check("6e 后端预置为 rocm", ep.backend_of_vendor(g.vendor) == ep.ROCM)

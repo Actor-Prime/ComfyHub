@@ -57,12 +57,15 @@ def main():
     g780 = G(name="AMD Radeon 780M Graphics", vendor="amd", arch="gfx1103",
              rocm_ok=False, is_igpu=True)
     v, plan = bk.pick_torch_variant(g780)
-    check("780M 核显 → rocm-gfx1100", v == "rocm-gfx1100", v)
-    check("780M 走家族冒充（HSA=11.0.0）", plan.get("hsa") == "11.0.0",
-          str(plan.get("hsa")))
+    # 2026-12-08：AMD 官方发了多架构包（amd-torch-device-gfx1103），
+    # 780M 用**原生** gfx1103 内核，不再冒充 gfx1100、不再需要 HSA 伪装。
+    check("780M 核显 → rocm-gfx1103", v == "rocm-gfx1103", v)
+    check("780M 用原生 device 包（不需要 HSA 伪装）",
+          not plan.get("hsa") and plan.get("multiarch") is True, str(plan))
     check("780M native=False（不能宣称官方支持）", plan.get("native") is False,
           str(plan.get("native")))
-    check("780M 的 wheel 源是 gfx110X", "gfx110X" in (plan.get("index") or ""),
+    check("780M 走 AMD 官方多架构源",
+          "stable.repo.amd.com" in (plan.get("index") or ""),
           plan.get("index", ""))
 
     g7900 = G(name="AMD Radeon RX 7900 XTX", vendor="amd", arch="gfx1100",
@@ -96,11 +99,14 @@ def main():
     finally:
         bk.detect_gpu, bk.install_torch = orig_detect, orig_install
     text = "\n".join(logs)
-    check("install_torch_for_gpu 传 rocm-gfx1100 给 pip 层",
-          calls == ["rocm-gfx1100"], str(calls))
-    check("日志说明 ROCm 包体积（3~5GB）", "3~5GB" in text, text[:120])
-    check("日志说明会注入 HSA_OVERRIDE_GFX_VERSION",
-          "HSA_OVERRIDE_GFX_VERSION=11.0.0" in text)
+    check("install_torch_for_gpu 传 rocm-gfx1103 给 pip 层",
+          calls == ["rocm-gfx1103"], str(calls))
+    check("日志说明多架构包体积（0.6~1.2 GB）", "0.6~1.2 GB" in text, text[:200])
+    # mock 掉了 install_torch，看不到它内部的日志；这里只钉住「外层不再宣称
+    # 要注入 HSA 伪装」，且明确说明用原生内核
+    check("外层日志说明用原生内核、不再注入 HSA",
+          "原生内核" in text and "HSA_OVERRIDE_GFX_VERSION=11" not in text,
+          text[:260])
     check("返回结构带上 rocm 方案", bool(info.get("rocm")))
 
     # ---------- 3. 失败回退 CPU ----------
@@ -119,7 +125,7 @@ def main():
     finally:
         bk.detect_gpu, bk.install_torch, bk.run = orig_detect, orig_install, orig_run3
     check("ROCm 失败 + 本地 torch 已不可用 → 自动回退重装 CPU",
-          calls2 == ["rocm-gfx1100", "cpu"], str(calls2))
+          calls2 == ["rocm-gfx1103", "cpu"], str(calls2))
     check("回退日志点明原因与后续动作",
           "已回退 CPU 版" in "\n".join(logs2), "\n".join(logs2)[:120])
     check("回退后 variant 记为 cpu", info2.get("variant") == "cpu",
@@ -137,7 +143,7 @@ def main():
     finally:
         bk.detect_gpu, bk.install_torch, bk.run = orig_detect, orig_install, orig_run3
     check("ROCm 失败但本地 CPU 版仍可用 → 不重复下载 126MB",
-          calls3 == ["rocm-gfx1100"], str(calls3))
+          calls3 == ["rocm-gfx1103"], str(calls3))
     check("跳过重装时日志写明原因",
           "跳过重装" in "\n".join(logs3), "\n".join(logs3)[-120:])
 
@@ -174,7 +180,7 @@ def main():
     check("提示里写明「点重试」即可装",
           "重试" in info3 and "加速" in info3, info3)
     check("提示保留架构与实验性说明",
-          "gfx1100" in info3 and "HSA_OVERRIDE" in info3, info3)
+          "gfx1103" in info3 and "实验性" in info3, info3)
 
     # ---------- 6. ROCm 索引解析（不依赖 pip dry-run 的整包下载） ----------
     # 背景：ROCm 源无 PEP 658 元数据，pip --dry-run 会把 638MB 整包拖下来再超时
