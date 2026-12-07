@@ -191,6 +191,23 @@ def t_dialog_renders():
     check("进度行含完整体积", "126.7/126.7 MB" in txt, txt[-200:])
     check("进度行不被当成普通文字丢掉", txt.count("↓") == 1, txt[-200:])
 
+    # 2026-12-07 客户：只要竖滚动条，不要横的（pip 输出动辄两百多字符）
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QPlainTextEdit
+    check("日志区自动换行", d.log.lineWrapMode() == QPlainTextEdit.WidgetWidth,
+          str(d.log.lineWrapMode()))
+    check("横向滚动条已关闭",
+          d.log.horizontalScrollBarPolicy() == Qt.ScrollBarAlwaysOff,
+          str(d.log.horizontalScrollBarPolicy()))
+
+    # 换行模式下原地刷新必须仍然生效：同一个文件连刷两次，只能留一行
+    d.add("↓ torchvision-0.29.2-cp313-cp313-win_amd64.whl: 1.0/6.2 MB (16%) [缓存]")
+    d.add("↓ torchvision-0.29.2-cp313-cp313-win_amd64.whl: 3.0/6.2 MB (48%) [缓存]")
+    t2 = d.log.toPlainText()
+    check("换行后同文件进度仍原地刷新", t2.count("torchvision-0.29.2") == 1,
+          t2[-300:])
+    check("刷新后显示的是最新进度", "3.0/6.2" in t2, t2[-300:])
+
 
 # ------------------------------------------------- 5. requirements 不覆盖 torch
 def t_req_filter():

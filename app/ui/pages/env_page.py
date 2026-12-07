@@ -206,7 +206,12 @@ class FixDialog(QDialog):
         self.log = QPlainTextEdit()
         self.log.setObjectName("LogConsole")
         self.log.setReadOnly(True)
-        self.log.setLineWrapMode(QPlainTextEdit.NoWrap)
+        # 2026-12-07 客户：只要竖滚动条，不要横的。pip 的输出（`Requirement
+        # already satisfied: xxx in C:\Users\...\site-packages`）动辄两百多字符，
+        # 不换行就得拖横条才看得全，还容易把行尾的关键结论拖出视野。
+        # 改成按控件宽度自动换行，横向滚动条直接关掉。
+        self.log.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        self.log.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         v.addWidget(self.log, 1)
         row = QHBoxLayout()
         row.setSpacing(10)
@@ -484,7 +489,11 @@ class FixDialog(QDialog):
             self.b_retry.setVisible(not ok or degraded)
         except Exception:                # noqa: BLE001
             pass
-        self.add(("完成：" if ok else "失败：") + str(msg))
+        # 日志最后一行也别写「完成」：客户往上翻日志时，这一行就是他的结论
+        if degraded:
+            self.add("⚠️ 已装 CPU 版（加速未启用）：" + str(msg))
+        else:
+            self.add(("完成：" if ok else "失败：") + str(msg))
 
 
 class FixWorker(QThread):
