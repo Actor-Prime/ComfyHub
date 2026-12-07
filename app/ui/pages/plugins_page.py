@@ -516,7 +516,7 @@ class PluginsPage(QWidget):
         hl = QHBoxLayout(holder)
         hl.setContentsMargins(6, 0, 4, 0)
         hl.setSpacing(4)
-        lb = QLabel("启用" if p["enabled"] else "已禁用")
+        lb = QLabel(T("启用") if p["enabled"] else T("已禁用"))
         lb.setStyleSheet(
             "color:%s; background:transparent;" % ("#3fb950" if p["enabled"] else "#7d8797"))
         hl.addWidget(lb)

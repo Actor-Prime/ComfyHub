@@ -131,10 +131,19 @@ def effective_think(prof: Profile, think: str) -> str:
 
 
 def describe(prof: Profile) -> str:
-    """设置页展示用的一句话画像"""
-    ctx = f"{prof.ctx_tokens // 1024}k" if prof.ctx_tokens else "未知"
+    """设置页展示用的一句话画像
+
+    2026-12-06：分词走 T()/TK()，这样英文模式下这条画像不会整串留在中文
+    （它由「族系名 + 上下文 + 思考可调性 + 工具调用」拼出来，词表命中不了整串）。
+    prof.label 是**数据层的中文名**（如「小米 MiMo」），显示前过一遍 T()；
+    数据层不改成英文，免得日志/诊断里跟着变。
+    """
+    from app.i18n import T, TK
+    ctx = (f"{prof.ctx_tokens // 1024}k" if prof.ctx_tokens
+           else T("未知"))
     can = {
-        "none": "思考不可调" if prof.family != "deepseek-r" else "无法关闭思考",
-    }.get(prof.style, "思考可调")
-    return (f"{prof.label} · 上下文约 {ctx} · {can} · "
-            f"{'支持工具调用' if prof.tools else '可能不支持工具调用'}")
+        "none": T("思考不可调") if prof.family != "deepseek-r" else T("无法关闭思考"),
+    }.get(prof.style, T("思考可调"))
+    ctx_line = (TK("ai.ctx") or "上下文约 {v}").format(v=ctx)
+    tools = T("支持工具调用" if prof.tools else "可能不支持工具调用")
+    return " · ".join([T(prof.label), ctx_line, can, tools])

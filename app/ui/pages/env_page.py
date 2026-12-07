@@ -18,6 +18,7 @@ from app import plugin_deps
 from app import dl_progress          # 进度行 → 命令行式单行进度条（纯函数，不依赖 Qt）
 from app import env_probe            # 加速后端（CUDA / ROCm）判定与文案（纯函数）
 from app.dl_control import DownloadControl   # 修复窗口的暂停 / 取消信号
+from app.ui.dl_strip import DownloadStrip    # 常驻「下载中」条（客户 2026-12-06）
 from app.ui.pages.comfyui_page import _FlowBox
 from app.i18n import T, get_lang
 from app.tools import EnvBackup, Rescue
@@ -186,6 +187,10 @@ class FixDialog(QDialog):
         self.lb_head.setObjectName("RowDesc")
         self.lb_head.setWordWrap(True)
         v.addWidget(self.lb_head)
+        # 常驻下载状态条（2026-12-06 客户：看不出是不是在下载）
+        # 放在状态文字与日志之间：眼睛不用在两处之间来回找。
+        self.dl = DownloadStrip()
+        v.addWidget(self.dl)
         self.log = QPlainTextEdit()
         self.log.setObjectName("LogConsole")
         self.log.setReadOnly(True)
@@ -244,8 +249,11 @@ class FixDialog(QDialog):
             self.lb_head.setText("已取消下载，临时文件已清理 —— 需要重新下载")
             self.pb.setValue(0)
             self.lb_pct.setText("0%")
+            self.dl.set_idle()
         else:
             self.lb_head.setText("已暂停，断点已保留 —— 点「继续修复」接着下")
+            # 暂停时把条留在原地、进度停住：客户能看出「下载的是这个包，已完成到这里」
+            self.dl.set_paused()
         self.b_close.setText("关闭")
 
     def reset_running(self):
@@ -255,6 +263,7 @@ class FixDialog(QDialog):
         self.b_cancel.setEnabled(True)
         self.b_close.setText("后台运行")
         self.lb_head.setText("继续下载…")
+        self.dl.set_waiting("")
 
     def set_stage(self, n):
         n = max(1, min(5, int(n)))
@@ -263,6 +272,9 @@ class FixDialog(QDialog):
         # 阶段 4/5 是 pip 安装与自检，没有可协作式停止的下载了
         if not self._done:
             self.b_pause.setEnabled(n <= 3)
+        # 非下载阶段给条「安装中」：下载阶段由进度行自己驱动（见 _sync_strip）
+        if not self._done and n != 3:
+            self.dl.set_waiting(self.STAGES[n - 1])
 
     def set_progress(self, pct, detail=""):
         pct = max(0, min(100, int(pct)))
@@ -270,6 +282,23 @@ class FixDialog(QDialog):
         self.lb_pct.setText(f"{pct}%")
         if detail:
             self.lb_head.setText(str(detail)[:150])
+
+    def _sync_strip(self, info, line):
+        """进度行 → 常驻下载条（速度/ETA 从 tracker 渲染出的那一行里取）
+
+        2026-12-06 客户反馈后加：日志里一闪而过的行留不住，条才是「一直在下载」
+        的证据。速度与 ETA 已经在 dl_progress.ProgressTracker 里算好了，
+        这里不重复计算（两套算法必然会出现条上 30KB/s、日志里 31KB/s 的矛盾）。
+        """
+        try:
+            sp = re.search(r"([\d.]+)\s*MB/s", line or "")
+            eta = re.search(r"ETA\s+(\S+)", line or "")
+            self.dl.set_download(info.get("name") or "", info.get("cur") or 0,
+                                 info.get("total") or 0, info.get("pct") or 0,
+                                 float(sp.group(1)) if sp else None,
+                                 eta.group(1) if eta else None)
+        except Exception:                        # noqa: BLE001
+            pass                                 # 显示出问题绝不能影响修复本体
 
     def add(self, text):
         """往日志区写一行（2026-12-03 客户反馈后改：进度行原地刷新）
@@ -301,6 +330,7 @@ class FixDialog(QDialog):
                 self.log.appendPlainText(line)
             self._last_is_prog = True
             self._prog_name = info["name"]
+            self._sync_strip(info, line)      # 同步常驻条（客户 2026-12-06）
         else:
             self.log.appendPlainText(text)
             # 中间夹了普通输出 → 同名文件的进度再次出现时新起一行，
@@ -354,6 +384,9 @@ class FixDialog(QDialog):
         if ok:
             self.pb.setValue(100)
             self.lb_pct.setText("100%")
+            self.dl.set_done(str(msg)[:60])
+        else:
+            self.dl.set_idle()
         self.lb_head.setText(("✅ 完成：" if ok else "❌ 失败：") + str(msg)[:150])
         self.b_close.setText("关闭")
         self.add(("完成：" if ok else "失败：") + str(msg))
@@ -388,6 +421,7 @@ class FixWorker(QThread):
         self._pct = 0
         self._files = {}          # 文件名 -> [总量MB, 已下MB]
         self._dl_files = []       # 本次要下的 wheel 名（取消时按名删 .part）
+        self._pip_name = ""       # pip 当前在下的包（进度行不带文件名，靠这条补）
 
     # ---------- 进度换算 ----------
     def _log(self, msg):
@@ -435,6 +469,7 @@ class FixWorker(QThread):
         dx = re.search(r"Downloading\s+(\S+\.whl)\s*\(([\d.]+\s*[KMG]B)\)", m)
         if dx:
             self._set_stage(4)
+            self._pip_name = dx.group(1)      # 记住在下的包名（进度行没有文件名）
             # 文件名只留「包名-版本」，`-cp313-cp313-win_amd64.whl` 是噪音，
             # 全写出来会把这一行撑成两行（顶部是 wordWrap 的小字）
             short = dx.group(1).split("-cp", 1)[0]
@@ -516,6 +551,19 @@ class FixWorker(QThread):
         base = self._STAGE_BASE[4]
         top = self._STAGE_BASE[5]
         self._emit_pct(base + (top - base) * max(0.0, min(1.0, frac)), s)
+        # 2026-12-06：pip 的进度以前只进顶部一行文字，下一句普通输出就顶掉了，
+        # 日志区里永远只有 `Downloading xxx.whl (126.7 MB)` —— 客户的原话是
+        # 「不知道现在是不是处于下载状态」。这里再造一条**和下载器同格式**的行
+        # `↓ 文件名: 已下/总量 MB (p%)` 走 sig_log → FixDialog.add()：
+        # 原地刷新 + 终端式进度条 + 速度/ETA，并且驱动那条常驻状态条。
+        mm = re.search(r"([\d.]+)\s*/\s*([\d.]+)\s*(MB|KB|B)\b", s)
+        if mm:
+            scale = {"MB": 1.0, "KB": 1 / 1024.0, "B": 1 / 1048576.0}[mm.group(3)]
+            cur = float(mm.group(1)) * scale
+            total = float(mm.group(2)) * scale
+            name = self._pip_name or "pip"
+            self.sig_log.emit("↓ %s: %.1f/%.1f MB (%d%%)"
+                              % (name, cur, total, int(round(frac * 100))))
 
     def run(self):
         try:
@@ -549,7 +597,12 @@ class FixWorker(QThread):
                     self.sig_stopped.emit(self.idx, reason)
                     return
                 variant = info.get("variant") or "cpu"
-                self.sig_done.emit(self.idx, bool(info.get("ok")), f"torch {variant}")
+                # 失败/回退原因一起带出去：只报「torch cpu」等于什么都没说，
+                # 客户看到的就是「又装了一遍 CPU 版」（2026-12-06）
+                msg = f"torch {variant}"
+                if info.get("reason"):
+                    msg += f" · {info['reason']}"
+                self.sig_done.emit(self.idx, bool(info.get("ok")), msg)
             else:
                 self.sig_done.emit(self.idx, False, "该项不支持自动修复")
         except Exception as e:                       # noqa: BLE001

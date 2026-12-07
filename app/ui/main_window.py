@@ -454,6 +454,44 @@ class MainWindow(QMainWindow):
         self.stack.currentChanged.connect(
             lambda _idx: polish_styled_bg(self.stack.currentWidget()))
 
+        # 缺模型拦截（2026-12-06）：ComfyUI 网页报 Value not in list 时，
+        # 从日志识别缺文件并给一键下载。跨线程用 Signal 回到 UI 线程
+        # （feed 在日志读取线程里跑，直接弹窗会崩）。
+        from PySide6.QtCore import QObject, Signal as _Sig
+
+        class _MissingBridge(QObject):
+            hit = _Sig(object)
+
+        self._missing_bridge = _MissingBridge(self)
+        self._missing_bridge.hit.connect(self._on_missing_models)
+        try:
+            from app import missing_watch
+            missing_watch.set_notifier(self._missing_bridge.hit.emit)
+        except Exception:
+            pass
+
+    # ---------- 缺模型 ----------
+    def _on_missing_models(self, items):
+        """收到「缺模型」可下载项 → 弹一键下载框（找不到实例就只在控制台留档）"""
+        try:
+            inst = self.current_inst()
+            if not inst or not inst.get("comfyui_path"):
+                return
+            models_root = os.path.join(inst["comfyui_path"], "models")
+            from app.ui.missing_model_dialog import ask_and_download
+            if ask_and_download(items, models_root, self):
+                return
+        except Exception:
+            pass
+        # 弹不出来（没实例/目录不存在）→ 至少让用户在控制台看到是哪几个文件
+        try:
+            for it in items or []:
+                self.console_page.append_line(
+                    "[缺模型] %s → models/%s" % (it.get("file"),
+                                                it.get("subdir") or "?"))
+        except Exception:
+            pass
+
     # ---------- 主题 ----------
     def _sync_gpu_monitor(self):
         """按 settings.gpu_monitor_enabled 创建/销毁显卡监控栏（0.8.42 T02）

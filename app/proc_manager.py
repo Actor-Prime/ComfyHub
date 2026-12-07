@@ -203,6 +203,15 @@ class ProcManager:
             console_log.append(inst_id, line)
         except Exception:
             pass
+        # 2026-12-06：缺模型拦截。ComfyUI 报「缺文件」只会走 stdout → 这里，
+        # 是全项目唯一的漏斗，所以挂在这儿（只对含 "not in" 的行多花几个正则，
+        # 其余行零成本）。feed 内部把联网解析丢后台线程，不阻塞日志读取。
+        if "not in" in (line or ""):
+            try:
+                from app import missing_watch
+                missing_watch.feed(inst_id, line)
+            except Exception:
+                pass
 
     def tail(self, inst_id: str | None = None, last_n: int = 500):
         """取尾部日志；inst_id=None 取全部实例"""

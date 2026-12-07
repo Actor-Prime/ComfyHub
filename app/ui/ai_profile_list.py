@@ -126,6 +126,11 @@ class AiProfileList(QWidget):
             it = self._v.takeAt(0)
             w = it.widget()
             if w is not None:
+                # 先摘父再 deleteLater：延迟删除要等事件循环回到主循环才真正执行，
+                # 期间旧行仍挂在控件树上（findChildren 会扫到、巡检/截图里看得到
+                # 中英两份），切语言重建时会短暂出现「新旧两套行」。
+                # 2026-12-06 实测：巡检把待删的旧行当成残留，报了两条假阳性。
+                w.setParent(None)
                 w.deleteLater()
         n = len(profs or [])
         for p in (profs or []):

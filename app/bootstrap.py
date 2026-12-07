@@ -187,6 +187,57 @@ def is_rocm_variant(variant: str) -> bool:
     return str(variant or "").lower().startswith("rocm-")
 
 
+def torch_tag_of(variant: str, cuda: str = "", hip: str = "") -> str:
+    """**实际装上的** torch 后端标签：ROCm/HIP > CUDA > CPU
+
+    2026-12-06 客户（Radeon 780M）反馈：ROCm 没装成、回退到 CPU 版之后，
+    结论行仍按「本来打算装的方案」打印成「CUDA」——AMD 机器上写着 CUDA，
+    用户直接认定「软件把我当 N 卡了，所以还是走 CUDA」。
+
+    标签必须由**实际变体 + 实际运行时字段**决定，不能由计划决定：
+      · hip 非空 → 真的是 ROCm
+      · variant 还是 rocm-* 但 hip 空 → ROCm 装了没生效
+      · variant 是 cpu（含回退后的）→ 就是 CPU，不许提 CUDA
+    """
+    if hip:
+        return "ROCm/HIP " + str(hip)
+    v = str(variant or "").lower()
+    if v.startswith("rocm-"):
+        return "ROCm"
+    if v.startswith("cu") and str(cuda or "").lower() != "cpu":
+        return "CUDA " + str(cuda)
+    return "CPU"
+
+
+def fallback_reason(lines) -> str:
+    """从安装日志里摘出「为什么回退到 CPU」的一句话
+
+    原来只有一句「失败原因见上文日志」——日志动辄几百行，客户找不到根因，
+    只会重复点「重试」再失败一次（2026-12-06 客户现场就是这样）。
+    """
+    blob = "\n".join(str(x) for x in (lines or []))
+    if "磁盘空间不足" in blob:
+        for ln in blob.splitlines():
+            if "磁盘空间不足" in ln:
+                return ln.strip()          # 自带「剩余 X GB / 需要 Y GB」，最有信息量
+        return "磁盘空间不足"
+    for key, tip in (
+        ("没有匹配当前 Python 的 Windows torch 轮子",
+         "ROCm 源里没有适配当前 Python 版本的轮子"),
+        ("没有 HIP 运行时", "ROCm 包装上了但 HIP 运行时没生效（等于还是 CPU）"),
+        ("安装后自检失败", "torch 导入崩溃（多为磁盘空间不足或文件损坏）"),
+        ("索引失败", "读不到 ROCm 索引（网络不通）"),
+        ("No matching distribution", "源里没有适配当前 Python 的轮子"),
+        ("校验失败", "下载的包校验不通过（传输损坏）"),
+        ("未完成", "下载未完成（超时/中断）"),
+        ("下载失败", "下载中断"),
+        ("Cannot", "依赖解析失败"),
+    ):
+        if key in blob:
+            return tip
+    return "原因见上方日志"
+
+
 # 核显特征：共享系统内存，显存不是独占的，不能按「显存够大就能跑大模型」来判断。
 # 另外实测（RX 9070 XT + 同机 iGPU）：核显 offload 后 pp 从 385 掉到 31 t/s，
 # 所以核显默认不该开 llama.cpp 的 -ngl。
@@ -804,6 +855,11 @@ def _download_threaded(url: str, dest: str, size: int, log=print,
 # 单连接卡死检测：窗口内增长不足下限 → 主动放弃当前源换下一家（断点保留）
 STALL_WINDOW_S = 45.0
 STALL_MIN_BYTES = 2 * 1048576     # ≈45KB/s，低于此视为卡死/被限速到不可用
+# 断点保护下限（2026-12-07 客户现场）：小于这个值的 .part 没有保留价值。
+# 事故现场：ComfyUI 源码只下到 1.0MB，gh-proxy 全部超时，唯一能通的 codeload
+# 直连**不支持 Range** → 每轮都被「有进度就不从头下」的规则跳过 → 永远停在
+# 1MB，界面上看就是「卡在这里」。1MB 的断点没有任何可惜的，宁可清空重下。
+SMALL_PARTIAL_MB = 8.0
 
 
 class DownloadStopped(Exception):
@@ -858,6 +914,52 @@ def _keep_contiguous(tmp: str, prog: dict, seg: int, size: int, log=print) -> No
         log(f"  断点整理失败（下次将从头下载）: {e}")
 
 
+def _probe_source(url: str, timeout: int = 4) -> bool:
+    """快速探活：这个源现在能不能吐出哪怕 1 个字节
+
+    为什么加（2026-12-07 客户现场）：gh-proxy 系列域名整段失效时，urllib 要等到
+    **socket 超时（20 秒）**才报错，一源一轮，8 轮就是两三分钟 —— 用户看到的就是
+    「点了安装，界面不动了」。这里用 4 秒的 Range 请求先探一次，把死源提前摘掉。
+
+    只读 64 字节，不下载任何实质内容；探活失败不等于源永久不可用，所以调用方
+    在「全部探活失败」时仍会原样尝试（可能是瞬间抖动）。
+    """
+    try:
+        req = _http_get(url)
+        req.add_header("Range", "bytes=0-63")
+        kw = {"timeout": timeout}
+        ctx = _ssl_ctx_for(url)
+        if ctx is not None:
+            kw["context"] = ctx
+        r = urllib.request.urlopen(req, **kw)
+        try:
+            head = r.read(64)
+        finally:
+            r.close()
+        return bool(head)
+    except Exception:                   # noqa: BLE001 —— 探活不允许影响主流程
+        return False
+
+
+def _probe_many(urls: list, timeout: int = 4) -> dict:
+    """并发探活一批源，返回 {url: bool}
+
+    2026-12-07：原来逐个探活，5 个源就是 5×4 秒；全挂时用户先白等 20 秒才看到
+    第一句提示。并发之后总耗时≈最慢那个源（4 秒），且「全部不可达」能立刻判定。
+    """
+    if not urls:
+        return {}
+    if len(urls) == 1:
+        return {urls[0]: _probe_source(urls[0], timeout=timeout)}
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(8, len(urls))) as ex:
+            return dict(zip(urls, ex.map(
+                lambda u: _probe_source(u, timeout=timeout), urls)))
+    except Exception:                    # noqa: BLE001 —— 退化为串行，不影响正确性
+        return {u: _probe_source(u, timeout=timeout) for u in urls}
+
+
 def download_multi(url_or_tpl: str | list, dest: str, log=print,
                    max_retry: int = 8, proxy: str = "", expected_sha: str | None = None,
                    timeout: int = 20, control=None) -> bool:
@@ -894,14 +996,44 @@ def download_multi(url_or_tpl: str | list, dest: str, log=print,
     # 去重保序
     _seen = set()
     urls = [u for u in urls if not (u in _seen or _seen.add(u))]
+    # 探活：提前摘掉已经死掉的源（否则每个死源都要等满 socket 超时才轮到下一个）
+    _all_dead = False
+    if len(urls) > 1:
+        _alive = _probe_many(urls)
+        _dead = [u for u in urls if not _alive.get(u)]
+        if _dead and len(_dead) < len(urls):
+            log("  预检：{} 个源不可达，已跳过（{}）".format(
+                len(_dead), "、".join(_host_of(u) for u in _dead)))
+            urls = [u for u in urls if _alive.get(u)]
+        elif _dead:
+            log("  预检：{} 个源全都不可达（网络层面不通，不是下载慢）"
+                "—— 再做最后一轮尝试（约 1 分钟内给结论）".format(len(_dead)))
+            _all_dead = True
+    _deadline = None
+    if _all_dead:
+        # 全不通就别按「慢」处理：原来每源等满 20s、跑 8 轮 ≈ 3 分钟，用户看到的是
+        # 「点了安装，界面不动」。这里压到「8 秒超时 + 45 秒总时限」：
+        # 探活和真正下载走的是同一个请求，全挂还硬跑 8 轮只是拿用户的耐心赌博。
+        # 留 45 秒而不是直接判死，是因为「断点清空后重下一次」需要额外一轮
+        # （test_download_resume 场景 B），那一轮通常几秒就完。
+        import time as _t0
+        timeout = min(int(timeout), 8)
+        _deadline = _t0.time() + 35
     tmp = dest + ".part"
     name = os.path.basename(dest)
     no_range = set()          # 不支持断点续传的源
     _threaded_deny = set()    # 本次调用内分段失败过的 host（改走单连接）
     failed_count = {}         # 每个源本轮累计失败次数
     restart_done = False      # 是否已经清空重下过
+    _stall_rounds = 0         # 连续「零字节增长」的轮数（快失败用）
+    _last_pos = -1
 
     for attempt in range(1, max_retry + 1):
+        if _deadline is not None:
+            import time as _t1
+            if _t1.time() > _deadline:
+                log("  所有源在预检阶段就不可达，已停止重试（不是下载慢，是网络不通）")
+                break
         if _halted(control):        # 用户点了暂停/取消：别再换源重试了
             log("  已按请求停止下载（断点已保留）")
             return False
@@ -916,6 +1048,11 @@ def download_multi(url_or_tpl: str | list, dest: str, log=print,
         if pos > 0:
             _ordered = sorted(urls, key=lambda u: (u in no_range, "codeload.github.com" not in u))
         for ui, url in enumerate(_ordered):
+            if _deadline is not None:
+                import time as _t2b
+                if _t2b.time() > _deadline:
+                    log("  超出重试时限（所有源预检都不可达），停在这里")
+                    break
             if pos > 0 and url in no_range:
                 continue      # 有进度时，不重头下不支持续传的源
             if failed_count.get(url, 0) >= 3:
@@ -1028,13 +1165,21 @@ def download_multi(url_or_tpl: str | list, dest: str, log=print,
         usable = [u for u in urls
                   if not (pos_now > 0 and u in no_range) and failed_count.get(u, 0) < 3]
         if pos_now > 0 and not usable and not restart_done:
-            # ★ 2026-11-09 修：只有「所有源都明确拒绝续传」才允许清空从头下。
-            #   瞬时故障（网络抖动/代理不可用）必须保留 .part 直接失败——
-            #   重试原地续传，绝不烧掉 GB 级进度（1263MB 断点被烧事故）
-            if urls and all(u in no_range for u in urls):
+            # ★ 2026-11-09：只有「所有源都明确拒绝续传」才允许清空从头下，
+            #   瞬时故障必须保留 .part —— 重试原地续传，绝不烧掉 GB 级进度
+            #   （1263MB 断点被烧事故）。
+            # ★ 2026-12-07 补：断点很小时要允许清空 —— 客户现场只下到 1.0MB，
+            #   能续传的源全超时、唯一能通的 codeload 不支持 Range，于是每轮都被
+            #   「有进度就不从头下」跳过，永远停在 1MB（界面看着像卡死）。
+            #   1~8MB 的断点没有保护价值，清空重下远好过死锁。
+            _all_norange = bool(urls) and all(u in no_range for u in urls)
+            _small = pos_now <= SMALL_PARTIAL_MB * 1048576
+            if _all_norange or _small:
                 restart_done = True
                 failed_count.clear()
-                log("  所有源均不支持续传，清空进度从头下载（仅一次）")
+                no_range.clear()
+                log("  没有可续传的源，且断点只有 %.1fMB（不值得保）"
+                    "→ 清空从头下载（仅一次）" % (pos_now / 1048576))
                 try:
                     os.remove(tmp)
                 except OSError:
@@ -1043,6 +1188,17 @@ def download_multi(url_or_tpl: str | list, dest: str, log=print,
             break
         if pos_now == 0:
             log(f"  第 {attempt} 轮全部源失败: {last_err}")
+        # 快失败（2026-12-07）：整轮下来一个字节都没涨，说明不是「慢」而是「不通」。
+        # 原来固定跑满 8 轮（每轮最多 20 秒 socket 超时 + 退避），用户看到 3 分钟
+        # 界面不动。两轮零增长就收手，把真实原因立刻摊给用户。
+        if pos_now == _last_pos:
+            _stall_rounds += 1
+        else:
+            _stall_rounds = 0
+        _last_pos = pos_now
+        if _stall_rounds >= 2:
+            log("  连续两轮没有任何字节增长，停止重试（网络到这些源都不通）")
+            break
         import time as _t2
         _t2.sleep(min(2 * attempt, 8))
 
@@ -1149,12 +1305,36 @@ def install_comfyui_source(dest: str, log=print, proxy: str = "") -> str:
     os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
     zpath = dest.rstrip("\\/") + "_src.zip"   # 实例目录同级（不占 C 盘）
     log(f"ComfyUI 源码压缩包下载到: {zpath}")
-    ok = download_multi(COMFYUI_ZIP_URLS, zpath, log=log, proxy=proxy)
+    # 2026-12-07：已经有一个像样的 zip 就直接用 —— 客户网络拉不动时，
+    # 「手动下载 → 另存为这个路径 → 重试」是最快脱困路径，别再白下 30MB。
+    _manual = False
+    try:
+        if os.path.isfile(zpath) and os.path.getsize(zpath) > 1048576:
+            with open(zpath, "rb") as _f:
+                _manual = _f.read(2) == b"PK"
+    except OSError:
+        _manual = False
+    if _manual:
+        log("检测到本地已有源码压缩包（1MB 以上且为 zip 格式），跳过下载直接解压")
+        ok = True
+    else:
+        ok = download_multi(COMFYUI_ZIP_URLS, zpath, log=log, proxy=proxy)
     if not ok:
+        # 2026-12-07：客户卡在「1.0MB + 全是超时」时的**可执行**出路，别只说网络故障
         raise RuntimeError(
-            "ComfyUI 源码下载失败。\n"
-            "常见原因：①网络/DNS 临时故障（getaddrinfo failed）②GitHub 被墙\n"
-            "处理：检查网络后重试；仍失败请在「GitHub 代理」填 https://ghproxy.net/ 再试")
+            "ComfyUI 源码下载失败（GitHub 与各加速镜像都连不上）。\n"
+            "处理办法（任选其一）：\n"
+            "  ① 点本页右侧的「选择本地压缩包…」—— 在上面任意一台能上网的设备\n"
+            "     下好 ComfyUI 源码 zip（约 13MB），拷过来选中即可，不用改网络；\n"
+            "  ② 换网络（手机热点）后点「重试」—— 这类失效多是线路/代理被封；\n"
+            "  ③ 在第 1 页「GitHub 代理」填一个当前可用的加速地址后重试。\n"
+            f"也可以把 zip 手动放到这个路径再点「重试」：\n"
+            f"     {zpath}\n"
+            "浏览器直下的地址（拷到手机/另一台电脑上下，约 13MB）：\n"
+            "  https://gh-proxy.com/https://codeload.github.com/comfyanonymous/"
+            "ComfyUI/zip/refs/heads/master\n"
+            "  https://codeload.github.com/comfyanonymous/ComfyUI/zip/refs/heads/master\n"
+            "（直连 codeload 通常能通，只是慢；它不支持断点续传，进度会从 0 开始）")
     _unzip(zpath, dest, strip_root=True)
     os.remove(zpath)
     log(f"✅ 已清理安装包: {zpath}（解压成功后自动删除）")
@@ -1649,10 +1829,15 @@ def install_torch(python_exe: str, variant: str, log=print,
     wdir = wheels_dir or os.path.join(os.path.dirname(python_exe), "wheels")
     os.makedirs(wdir, exist_ok=True)
 
-    # 卸干净再装：防 pip 把同版本 CPU wheel 判"已满足"静默跳过（装了个寂寞）
-    log("卸载旧 torch 三件套（干净起装，防混装/防已满足跳过）…")
-    run([python_exe, "-m", "pip", "uninstall", "-y", *pkgs],
-        capture_output=True, text=True, timeout=600)
+    # 卸干净再装：防 pip 把同版本 CPU wheel 判"已满足"静默跳过（装了个寂寞）。
+    # ★ 2026-12-06 改顺序：**卸载推迟到「包已经下完、真要装」的那一刻**。
+    #   原来一进门就卸，结果 ROCm 那 640MB 一下失败，环境里连 CPU 版都没了，
+    #   回退只能再下一遍 126MB 的 CPU 包（客户 30KB/s 下了一个多小时，看到的就是
+    #   「怎么又在下 torch」）。现在下载失败 = 旧 torch 原地不动。
+    def _uninstall_old():
+        log("卸载旧 torch 三件套（干净起装，防混装/防已满足跳过）…")
+        run([python_exe, "-m", "pip", "uninstall", "-y", *pkgs],
+            capture_output=True, text=True, timeout=600)
 
     # ★ 2026-10-31 修：torch cu wheel 3GB+，pip 自身无断点续传，download.pytorch.org
     #   大包 SSL 断连一次就前功尽弃（实测 E2E 因此装出 CPU 版）。改为：
@@ -1717,6 +1902,7 @@ def install_torch(python_exe: str, variant: str, log=print,
                     log(f"❌ {fname} 多源下载失败")
                     return False
             wheel_paths.append(dest)
+        _uninstall_old()
         if not pip_install(python_exe, wheel_paths, mirror, log=log, prog=prog):
             return False
         return _torch_post_check(python_exe, variant, log)
@@ -1736,6 +1922,7 @@ def install_torch(python_exe: str, variant: str, log=print,
     #   10 行。客户截图「阶段 4/5 卡在 78%，不知道下了多少」正是这条路径。
     #   改成和正常路径同一个 pip_install（流式 + --progress-bar raw + prog
     #   回调），下载时顶部就有进度条。
+    _uninstall_old()
     if not pip_install(python_exe, pkgs, idx, log=log,
                        extra=list(force_flags) + list(f_links),
                        timeout=10800, prog=prog):
@@ -1772,7 +1959,16 @@ def install_torch_for_gpu(python_exe: str, mirror: str,
         log(f"开始安装 torch（{variant}）"
             + ("，CUDA 包约 1.5~2.5GB，请耐心等待…" if variant != "cpu" else "…"))
 
-    ok = install_torch(python_exe, variant, log=log, mirror=mirror,
+    # 收集本次安装日志：回退时要能一句话说出「为什么」，而不是让客户翻几百行
+    _rec: list = []
+
+    def _log_rec(line):
+        _rec.append(str(line))
+        if len(_rec) > 600:                 # 长跑安装别把内存吃穿
+            del _rec[:300]
+        log(line)
+
+    ok = install_torch(python_exe, variant, log=_log_rec, mirror=mirror,
                        wheels_dir=wheels_dir, prog=prog, control=control)
     if not ok and control is not None and control.stopped():
         # 用户按了暂停/取消 → 这是「主动停下」，不是安装失败：
@@ -1780,13 +1976,45 @@ def install_torch_for_gpu(python_exe: str, mirror: str,
         log("已按要求停止（断点保留，下次接着下）")
         return {"ok": False, "variant": variant, "gpu_ok": False,
                 "hip": "", "gpu": gpu, "rocm": bool(plan), "stopped": True}
+    why = ""
     if not ok and variant != "cpu" and allow_fallback:
         kind = "ROCm" if plan else "CUDA"
-        # 回退要出声：静默 CPU 回退会吞掉失败根因（2026-10-31 的教训）
-        log(f"⚠️ {kind} 版 torch 安装失败（失败原因见上文日志），"
-            f"已回退 CPU 版保底运行——可点「重试」重装 {kind} 版，"
-            "或点「跳过此步」先按 CPU 使用")
-        if install_torch(python_exe, "cpu", log=log, mirror=mirror, prog=prog):
+        why = fallback_reason(_rec)
+        # 回退要出声，还要说清**根因**：原来只写「失败原因见上文日志」，
+        # 客户根本不会去几百行日志里翻，于是重复点「重试」再失败一次
+        # （2026-12-06 客户现场：三次都停在 CPU 版，还以为是软件把他当 N 卡）。
+        log(f"⚠️ {kind} 版 torch 没装上（{why}）→ 已回退 CPU 版保底运行。"
+            "显卡加速**未启用**，这次出图会走 CPU（慢）。")
+        if plan:
+            # 诊断块（2026-12-07）：AMD 用户报「装完还是 CPU」时，前几行日志全是
+            # pip 的 Requirement already satisfied，根因早被滚出屏幕。这 5 行把
+            # 「什么卡 / 走哪个方案 / 卡在哪 / 怎么办」一次说清，客户截图就够定位。
+            log("　　──── AMD 加速诊断（截图这 5 行发回即可）────")
+            log(f"　　显卡：{getattr(gpu, 'name', '?')}"
+                f"（架构 {getattr(gpu, 'arch', '?')} → 按 {plan.get('arch')} 运行）")
+            log(f"　　方案：{plan.get('variant')}　源：{plan.get('index')}")
+            log(f"　　失败：{why}")
+            if "磁盘" in why:
+                log("　　处置：清出约 10 GB 磁盘空间后点「重试」")
+            else:
+                log("　　处置：ROCm 包 1~2 GB 且只有 AMD 官方源，国内直连常中断；"
+                    "换网络（手机热点）后点「重试」，已下部分会续传")
+        _rec.clear()
+        # 已经是能用的 CPU 版就别再下一遍 126MB —— 客户看到的「又在装 torch」
+        # 十有八九就是这个（2026-12-06）。只有 torch 真的没了才重装。
+        _still_ok = False
+        try:
+            _r = run([python_exe, "-c",
+                      "import torch;print(getattr(torch.version,'cuda') or 'cpu')"],
+                     capture_output=True, text=True, timeout=300)
+            _still_ok = _r.returncode == 0 and "cpu" in (_r.stdout or "").lower()
+        except Exception:                       # noqa: BLE001
+            _still_ok = False
+        if _still_ok:
+            log("本地已是可用的 CPU 版 torch —— 跳过重装，直接继续（不重复下载）")
+            variant = "cpu"
+            ok = True
+        elif install_torch(python_exe, "cpu", log=_log_rec, mirror=mirror, prog=prog):
             variant = "cpu"
             ok = True
 
@@ -1808,23 +2036,28 @@ def install_torch_for_gpu(python_exe: str, mirror: str,
                 if ln.startswith("HIP="):
                     hip = ln[4:].strip()
             gpu_ok = "CUDA_OK" in out
-            tag = ("ROCm/HIP " + hip) if hip else "CUDA"
+            # 2026-12-06：标签必须取「实际装上的变体」，不取「本来想装的方案」
+            tag = torch_tag_of(variant, "", hip)
             if gpu_ok:
                 log(f"torch 安装完成，GPU 加速（{tag}）: ✅ 可用")
-            elif plan or hip:
+            elif hip:
                 log(f"⚠️ torch 安装完成（{tag}），但加速未点亮"
                     "（这类卡属实验性路径，可能仍需换独立显卡）"
                     "——可点「跳过此步」先按 CPU 使用")
+            elif variant == "cpu" and plan:
+                # 回退后的真实状态：AMD 卡 + CPU 版。这里绝不能再出现 CUDA 字样
+                log(f"⚠️ 当前是 CPU 版 torch（{why or '显卡加速未装成'}）"
+                    "——ComfyUI 会以 CPU 运行；要试 AMD 加速请点「重试」")
             elif getattr(gpu, "vendor", "") == "nvidia":
                 log(f"⚠️ torch 安装完成，GPU 加速: 不可用（检测到 {gpu.name} "
                     "却以 CPU 运行）——可点「重试」重装 CUDA 版")
             else:
-                log("⚠️ torch 安装完成，GPU 加速: 不可用（将以 CPU 运行）")
+                log(f"⚠️ torch 安装完成（{tag}），GPU 加速: 不可用（将以 CPU 运行）")
     except Exception:
         log("torch 验证跳过")
 
     return {"ok": bool(ok), "variant": variant, "gpu_ok": gpu_ok,
-            "hip": hip, "gpu": gpu, "rocm": plan}
+            "hip": hip, "gpu": gpu, "rocm": plan, "reason": why}
 
 
 def install_comfyui_requirements(python_exe: str, comfyui_path: str, log=print,
@@ -2027,8 +2260,11 @@ def detect_torch_step(python_exe):
             if plan:
                 # 点明「重试 = 装 ROCm」：客户 780M 装完 CPU 版后只看到
                 # 「可装 ROCm 版」的结论，不知道怎么装（2026-12-02）
+                # 2026-12-06：补上「需要多少磁盘」——现场反复失败就是因为
+                # ROCm 要 10 GB 而客户没清盘，重试永远停在同一处。
                 return ("cpu", f"已装 torch {ver}（CPU 版）——检测到 {gpu.name}，"
-                        f"点「重试」可改装 AMD 显卡加速版（{plan['note']}）", {})
+                        f"点「重试」可改装 AMD 显卡加速版（{plan['note']}；"
+                        "需约 10 GB 空闲磁盘）", {})
             return "ok", f"已装 torch {ver}（CPU 版）——未检测到受支持的显卡，已是合适版本", {}
         return "ok", f"已装 torch {ver}（CUDA {cuda}）——已就绪", {}
     except Exception as e:

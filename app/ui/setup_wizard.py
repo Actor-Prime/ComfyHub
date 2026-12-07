@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """一键安装 ComfyUI 环境向导（QWizard 三步式）"""
 import os
+import re
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtCore import QTimer
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from app import bootstrap
 from app.bootstrap import PYPI_MIRRORS
+from app.ui.dl_strip import DownloadStrip
 
 
 def _program_base() -> str:
@@ -86,18 +88,39 @@ class _LogPage(QWizardPage):
         v = QVBoxLayout(self)
         self.lb_step = QLabel("准备中…")
         self.bar = QProgressBar()
+        # 2026-12-06：与下载状态条的文件进度条共用 #EnvBar（同一份 QSS），
+        # 原来这条没有 objectName，靠 Qt 原生样式画成 20px 高、填充 #2f4d7f，
+        # 与右侧下载条 4~6px 的条摆在一起像两种控件。
+        self.bar.setObjectName("EnvBar")
         self.lb_state = QLabel("")
         self.lb_state.setWordWrap(True)
         self.lb_state.setStyleSheet("color:#e8a33d;")
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
+        # 2026-12-06：给日志指定等宽字体（LogConsole 样式里是 Consolas）。
+        # 不改的话块字符 █░ 按 UI 字体渲染，宽度不齐、部分字体还缺字形，
+        # 「命令行那种进度条」在界面上就成了乱码方块。
+        self.log.setObjectName("LogConsole")
+        # 常驻下载状态条：客户反馈「不知道是不是在下载」——pip 的进度行
+        # 在日志里一闪就被后一句顶掉，这里做成一直可见的一条。
+        self.dl = DownloadStrip()
         v.addWidget(self.lb_step)
         v.addWidget(self.bar)
         v.addWidget(self.lb_state)
+        v.addWidget(self.dl)
         v.addWidget(self.log, 1)
 
         # 决策按钮行
         hb = QHBoxLayout()
+        # ★ 2026-12-07 客户现场：「几个源都无法使用」时没有任何出路 —— 只能改网络
+        #   或填代理，填不对就彻底卡死。源码 zip 只有 ~13MB，让他在任何一台能上网
+        #   的设备下好再「选过来」，比逼他折腾网络现实得多。只在第 2 步（源码下载）
+        #   出现，且只在非执行状态可见（执行中换包会让正在跑的 worker 白跑）。
+        self.b_pick = QPushButton("选择本地压缩包…")
+        self.b_pick.setToolTip("已手动下载 ComfyUI 源码 zip？选中它就不再联网下载")
+        self.b_pick.clicked.connect(self._on_pick_zip)
+        self.b_pick.setVisible(False)
+        hb.addWidget(self.b_pick)
         hb.addStretch()
         self.b_skip = QPushButton("跳过此步 ▶")
         self.b_act = QPushButton("安装")
@@ -111,6 +134,11 @@ class _LogPage(QWizardPage):
         self.worker = None
         self.result_data = {}
         self._prog_on = False      # 当前末行是否为进度行（决定原地替换 vs 追加）
+        self._cur_wheel = ""       # pip 正在下的包名（进度行本身不带文件名）
+        # 下载器进度行（zip / wheel 预下载）的原地刷新与速度估算
+        from app import dl_progress as _dp
+        self._dl_tracker = _dp.ProgressTracker()
+        self._prog_name = ""       # 末行进度属于哪个文件（换文件必须新起一行）
         # ★ 跨线程日志：worker 线程只 emit 信号，由主线程执行 _on_log 更新 UI
         self.sig_ui_log.connect(self._on_log)
         self.sig_ui_prog.connect(self._on_prog)
@@ -339,6 +367,7 @@ class _LogPage(QWizardPage):
         self.lb_step.setText(f"步骤 {self.cur + 1}/{total}：{step['title']} —— 正在检测本地环境…")
         self._decision_visible(False)
         self.lb_state.setText("检测中…")
+        self._sync_pick()
         swap_worker(self, "worker", StepWorker(step["detect"]))
         self.worker.sig_done.connect(self._on_detect_done)
         self.worker.start()
@@ -409,6 +438,7 @@ class _LogPage(QWizardPage):
             self.b_skip.setText("跳过此步 ▶")
             self.b_skip.setEnabled(True)
         self._decision_visible(True)
+        self._sync_pick()
 
     def _decision_visible(self, vis):
         self.b_act.setVisible(vis)
@@ -417,6 +447,63 @@ class _LogPage(QWizardPage):
     def _lock(self, locked):
         self.b_act.setEnabled(not locked)
         self.b_skip.setEnabled(not locked)
+        # locked=True 时强制藏起来：_on_act 是「先上锁、再建 worker」，那一刻
+        # self.worker 还是上一轮跑完的旧对象（isRunning=False），只靠 isRunning
+        # 判断会让按钮在安装过程中还挂着，用户点了会顶掉正在跑的安装。
+        self._sync_pick(force_hide=locked)
+
+    def _sync_pick(self, force_hide: bool = False):
+        """「选择本地压缩包」按钮：只在第 2 步（源码下载）且当前没在跑时露出
+
+        执行中不放出来 —— StepWorker 没有暂停口子，跑到一半换包等于白跑一遍，
+        反倒让用户以为点了没反应。
+        """
+        try:
+            running = self.worker is not None and self.worker.isRunning()
+            self.b_pick.setVisible(
+                int(getattr(self, "cur", 0)) == 1 and not (running or force_hide))
+        except Exception:                # noqa: BLE001
+            self.b_pick.setVisible(False)
+
+    def _on_pick_zip(self):
+        """选中本地的 ComfyUI 源码 zip → 放到安装程序认的位置 → 直接开装"""
+        state = getattr(self, "state", {}) or {}
+        dest = state.get("target_dir") or ""
+        if not dest:
+            QMessageBox.warning(self, "还没有安装位置",
+                                "请先返回第 1 页选好「安装到」的目录，再选压缩包。")
+            return
+        fn, _ = QFileDialog.getOpenFileName(
+            self, "选择 ComfyUI 源码压缩包（zip）", "",
+            "压缩包 (*.zip);;所有文件 (*.*)")
+        if not fn:
+            return
+        try:
+            with open(fn, "rb") as f:
+                if f.read(2) != b"PK":
+                    QMessageBox.warning(
+                        self, "这个文件不是 zip",
+                        "选中的文件不是 zip 压缩包（或已下载不完整）。\n"
+                        "请重新下载：zip 开头应该是 PK，整个文件约 13MB。")
+                    return
+            mb = os.path.getsize(fn) / 1048576
+        except OSError as e:
+            QMessageBox.warning(self, "读不了这个文件", str(e))
+            return
+        zpath = dest.rstrip("\\/") + "_src.zip"
+        try:
+            os.makedirs(os.path.dirname(zpath) or ".", exist_ok=True)
+            if os.path.abspath(fn) != os.path.abspath(zpath):
+                import shutil as _sh
+                _sh.copyfile(fn, zpath)
+        except OSError as e:
+            QMessageBox.warning(self, "复制失败",
+                                f"没能把这个包放到安装位置：\n{zpath}\n\n{e}")
+            return
+        self._on_log(f"已选用本地源码包：{fn}（{mb:.1f}MB）")
+        self._on_log(f"　→ 已就位：{zpath}，本次跳过联网下载")
+        self._sync_pick()
+        self._on_act()      # 本步重跑：装库入口看到合格 zip 会直接解压
 
     def _on_act(self):
         """执行安装/更新/重装（锁按钮 → 跑 → 复验）；最终验证阶段=重新验证"""
@@ -437,8 +524,15 @@ class _LogPage(QWizardPage):
 
     def _on_install_done(self, ok, res, err):
         if not ok:
-            self.lb_state.setText(f"❌ 执行失败：{err}")
-            self._show_decision("retry", err)
+            # 2026-12-07：下载失败的说明现在是多行的（含三条可执行出路），
+            # lb_state 只有一个词条框，塞不下 → 正文进日志，状态行给一句摘要。
+            _msg = str(err or "")
+            _first = (_msg.strip().splitlines() or [""])[0]
+            self.lb_state.setText(f"❌ 执行失败：{_first[:120]}")
+            if "\n" in _msg:
+                for _ln in _msg.strip().splitlines()[1:]:
+                    self._on_log(_ln)
+            self._show_decision("retry", _first)
             self._lock(False)
             return
         # 复验：重新检测，确认最新
@@ -557,7 +651,31 @@ class _LogPage(QWizardPage):
 
     def _on_log(self, msg):
         import html as _html
+        # ★ 2026-12-07：下载器的进度行（`↓ ComfyUI_src.zip: 3.2/31.9 MB (10%)`）
+        #   以前也走这里 → 每 2 秒 append 一行，几十行一模一样的内容往下滚，
+        #   客户看到的就是「卡在这里」。现在识别出来走「原地刷新 + 常驻条」，
+        #   并直接反映到下载条上（有速度/ETA，能区分「在下载」和「真不通」）。
+        _info = None
+        try:
+            from app import dl_progress as _dp
+            _info = _dp.parse_line(msg or "")
+        except Exception:                # noqa: BLE001
+            _info = None
+        if _info is not None:
+            self._on_dl_line(_info)
+            return
         self._prog_on = False   # 普通行到来：末行进度行已被钉住，后续进度须追加
+        # 记住「在下哪个包」：pip 的进度行不带文件名，只有这句 Downloading / 预下载
+        # 带（2026-12-06，给常驻下载条用）
+        _mw = re.search(r"预下载 wheel：(\S+)", msg or "") or \
+            re.search(r"Downloading\s+(\S+\.whl)", msg or "")
+        if _mw:
+            self._cur_wheel = _mw.group(1)
+        try:
+            if getattr(self, "dl", None) is not None and self.dl.is_running():
+                self.dl.set_waiting(self._cur_wheel)   # 下载段落过去了 → 切「安装中」
+        except Exception:                # noqa: BLE001
+            pass
         # ★ 落盘（2026-10-26 修：此前只写 UI，install/repair 日志文件只有头部没有正文，
         #   出问题时无从排查）——追加写入本次安装/修复日志文件
         _path = getattr(self, "_install_log_path", "")
@@ -583,11 +701,74 @@ class _LogPage(QWizardPage):
             except OSError:
                 pass
 
+    def _on_dl_line(self, info):
+        """下载器进度行（`↓ 文件名: x/y MB (p%)`）：原地刷新 + 驱动常驻条
+
+        与修复窗口 FixDialog.add() 同一套规则：同一个文件覆盖末行，换文件才追加。
+        2026-12-07 客户「卡在这里」的直接原因之一就是这类行以前是**逐条追加**，
+        几十行一模一样的内容滚下去，看着像死循环。
+        """
+        line = self._dl_tracker.update(info["name"], info["cur"],
+                                       info["total"], info["pct"])
+        if self._prog_on and self._prog_name == info["name"]:
+            self._rewrite_last_line(line)
+        else:
+            self.log.appendPlainText(line)
+            self._prog_on = True
+            self._prog_name = info["name"]
+        try:
+            sp = re.search(r"([\d.]+)\s*MB/s", line)
+            eta = re.search(r"ETA\s+(\S+)", line)
+            self.dl.set_download(info["name"], info["cur"], info["total"],
+                                 info["pct"],
+                                 float(sp.group(1)) if sp else None,
+                                 eta.group(1) if eta else None)
+        except Exception:                # noqa: BLE001
+            pass
+        from PySide6.QtGui import QTextCursor
+        self.log.moveCursor(QTextCursor.End)
+
+    def _rewrite_last_line(self, new_text):
+        """把日志最后一行原地替换（QPlainTextEdit 不认 \\r，只能改文档）"""
+        doc = self.log.document()
+        block = doc.lastBlock()
+        if not block.text() and block.previous().isValid():
+            block = block.previous()       # 末行是空 block 时改它上面那行
+        start = block.position()
+        end = doc.characterCount() - 1
+        if end < start:
+            end = start + len(block.text())
+        from PySide6.QtGui import QTextCursor
+        cur = QTextCursor(doc)
+        cur.setPosition(start)
+        cur.setPosition(end, QTextCursor.KeepAnchor)
+        cur.insertText(new_text)
+
     def _on_prog(self, msg):
         """下载进度行：原地替换末行（不落盘——进度行是高频刷新的瞬态，
         写进安装日志只会灌爆文件；关键节点行仍走 _on_log 正常落盘）。"""
         import html as _html
         from PySide6.QtGui import QTextCursor
+        # 同步常驻条（2026-12-06）：`↓ 27% ██████░░░░ 32.5/120.9 MB 30 KB/s`
+        try:
+            _m = re.search(r"↓\s*([\d.]+)\s*%.*?([\d.]+)/([\d.]+)\s*(MB|KB|B)\b", msg or "")
+            _sp = re.search(r"([\d.]+)\s*([KMG])B/s", msg or "")
+            if _m:
+                _scale = {"MB": 1.0, "KB": 1 / 1024.0, "B": 1 / 1048576.0}[_m.group(4)]
+                _cur = float(_m.group(2)) * _scale
+                _tot = float(_m.group(3)) * _scale
+                _mbps = None
+                if _sp:
+                    _mbps = float(_sp.group(1)) / (1024.0 if _sp.group(2) == "K" else
+                                                   1048576.0 if _sp.group(2) == "G" else 1.0)
+                _eta = None
+                if _mbps and _mbps > 0 and _tot > _cur:
+                    from app import dl_progress as _dp
+                    _eta = _dp.fmt_eta((_tot - _cur) / _mbps)
+                self.dl.set_download(self._cur_wheel or "", _cur, _tot,
+                                     float(_m.group(1)), _mbps, _eta)
+        except Exception:                    # noqa: BLE001
+            pass                             # 显示问题绝不影响安装
         _color, _bold = self._log_css(msg)
         _w = "font-weight:bold;" if _bold else ""
         frag = f'<span style="color:{_color};{_w}">{_html.escape(msg)}</span>'
@@ -647,9 +828,9 @@ class SetupWizard(QWizard):
         form.addRow("", self.lb_scan)
         # 检测/验证中的不确定进度条（滚动动画）
         self.pbar_scan = QProgressBar()
+        self.pbar_scan.setObjectName("EnvBar")   # 同 #EnvBar：全向导只有一种进度条
         self.pbar_scan.setRange(0, 0)
         self.pbar_scan.setTextVisible(False)
-        self.pbar_scan.setFixedHeight(6)
         self.pbar_scan.hide()
         form.addRow("", self.pbar_scan)
         # 当前模式提示：添加已有实例 / 全新安装（两者界面元素完全不同）

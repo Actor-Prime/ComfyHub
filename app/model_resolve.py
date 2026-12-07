@@ -32,11 +32,27 @@ KNOWN_MODEL_FILES = {
         ("Comfy-Org/Qwen-Image-2.1", "text_encoders/qwen3vl_8b_w4a8.safetensors"),
     "qwen_image_2.1_vae_bf16.safetensors":
         ("Comfy-Org/Qwen-Image-2.1", "vae/qwen_image_2.1_vae_bf16.safetensors"),
+    # —— Krea 2 三件套（2026-12-06 实测补，仓库 Comfy-Org/Krea-2 共 24 个权重）——
+    # ⚠️ 后两条是**别名**：工作流里写的是 qwenvl_4b / krea2_vae，官方 repack 后来
+    # 改成 qwen3vl_4b / qwen_image_vae。文件必须**按工作流要的名字落盘**，否则
+    # ComfyUI 按文件名找，下完了照样报 Value not in list —— 元组第三项就是落盘名覆盖。
+    "krea2_turbo_fp8_scaled.safetensors":
+        ("Comfy-Org/Krea-2", "diffusion_models/krea2_turbo_fp8_scaled.safetensors"),
+    "krea2_vae.safetensors":
+        ("Comfy-Org/Krea-2", "vae/qwen_image_vae.safetensors",
+         "krea2_vae.safetensors"),
+    "qwenvl_4b_fp8_scaled.safetensors":
+        ("Comfy-Org/Krea-2", "text_encoders/qwen3vl_4b_fp8_scaled.safetensors",
+         "qwenvl_4b_fp8_scaled.safetensors"),
 }
 
 # repack 仓库扫描清单（命中已知表之外的文件名时，逐仓查文件树）
 REPACK_REPOS = [
     "Comfy-Org/Qwen-Image-2.1",
+    # 2026-12-06：新增前必须先用 list_weight_files 验一遍 —— 仓库名拼错会 404，
+    # 而 _scan_repack_trees 只 log 后继续，错名字会静默失效（不报错、也永远不命中）。
+    "Comfy-Org/Krea-2",
+    "Comfy-Org/Qwen-Image_ComfyUI",
 ]
 
 # 仓库文件树缓存：{repo: (ts, [{path,size,category}])}，24h TTL
@@ -65,15 +81,27 @@ def resolve_file(filename: str, online: bool = True, log=print) -> dict:
         source = "repack_tree"
     if not hit:
         return None
-    repo, path = hit
+    repo, path = hit[0], hit[1]
+    dest = hit[2] if len(hit) > 2 else os.path.basename(path)
     subdir = path.split("/")[0] if "/" in path else "checkpoints"
+    size = _tree_size(repo, path)
+    if not size and online:
+        # 已知表命中时 `_TREE_CACHE` 还是空的（没走树扫描）→ 体积算不出来。
+        # 缺模型弹框要让用户先看「几点几个 G 再决定下不下」，所以这里补一次
+        # 仓库树（24h 缓存，同一仓库只拉一次）。
+        try:
+            _repo_tree(repo, log=log)
+        except Exception:
+            pass
+        size = _tree_size(repo, path)
     return {
         "repo": repo,
         "path": path,
         "subdir": subdir,
         "hf_url": model_store.download_url(repo, path),
         "ms_url": _ms_url(repo, path),
-        "size": _tree_size(repo, path),
+        "size": size,
+        "dest_name": dest,
         "source": source,
     }
 
@@ -116,18 +144,40 @@ def _tree_size(repo: str, path: str) -> int:
 # 固定重试次数会提前耗尽——必须按「下载字节比上次失败点有增长就重置计数」。
 def download_with_retry(repo_id: str, file_path: str, dest_dir: str,
                         progress_cb=None, cancel_flag=None,
-                        max_tries: int = 60, log=print) -> str:
+                        max_tries: int = 60, log=print,
+                        dest_name: str = "") -> str:
+    """下载并按需要改名落盘；返回最终文件路径。
+
+    `dest_name`（2026-12-06）：官方 repack 的文件名有时跟工作流里写的对不上
+    （`qwenvl_4b_*` vs `qwen3vl_4b_*`）。ComfyUI 是按**文件名**在模型目录里找的，
+    所以下完必须改名成工作流要的那个名字，否则下 5GB 也是白下。
+    """
     tries, prev_fail_size = 0, -1
     part = os.path.join(dest_dir, os.path.basename(file_path) + ".part")
 
     def _part_size():
         return os.path.getsize(part) if os.path.isfile(part) else 0
 
+    def _rename(got: str) -> str:
+        want = (dest_name or "").strip()
+        if not want or os.path.basename(want) == os.path.basename(got):
+            return got
+        final = os.path.join(os.path.dirname(got), os.path.basename(want))
+        try:
+            if os.path.isfile(final):
+                os.remove(final)        # 旧的不同大小残留：以新下载为准
+            os.replace(got, final)
+            log("[下载] 按工作流要求的文件名落盘：%s" % os.path.basename(final))
+            return final
+        except OSError as e:
+            log("[下载] 改名失败（保留原名 %s）：%s" % (os.path.basename(got), e))
+            return got
+
     while True:
         try:
-            return model_store.download_file(
+            return _rename(model_store.download_file(
                 repo_id, file_path, dest_dir,
-                progress_cb=progress_cb, cancel_flag=cancel_flag)
+                progress_cb=progress_cb, cancel_flag=cancel_flag))
         except KeyboardInterrupt:
             raise
         except Exception as e:

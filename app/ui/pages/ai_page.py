@@ -535,7 +535,9 @@ class AiPage(QWidget):
                              ("队列", "看看当前队列里有什么"),
                              ("工作流", "列一下实例里有哪些工作流"),
                              ("最近报错", "读最近 50 行日志，找有没有报错")):
-            b = QPushButton("⚡ " + text)
+            # 2026-12-06：按钮文案带 emoji 前缀，词表键是「⚡ 体检」这种整串；
+            # 不套 T() 的话英文模式下四个快捷指令永远是中文（巡检抓到）。
+            b = QPushButton(T("⚡ " + text))
             b.setStyleSheet(self.ST_CHIP)
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(lambda _=False, p=prompt: self._quick(p))

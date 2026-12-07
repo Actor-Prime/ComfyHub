@@ -120,7 +120,7 @@ class ModelsPage(QWidget):
             bar.addWidget(b)
 
         self.ed_search = QLineEdit()
-        self.ed_search.setPlaceholderText(self._scope_defs[0][2])
+        self._set_search_hint(0)
         self.ed_search.textChanged.connect(self._on_search_text)
         self.ed_search.returnPressed.connect(self._do_search)
         bar.addWidget(self.ed_search, 1)
@@ -234,7 +234,7 @@ class ModelsPage(QWidget):
         saved = ui_state.get("model_scope", "local")
         idx = next((i for i, (_l, k, _t) in enumerate(self._scope_defs) if k == saved), 0)
         self.scope_group.button(idx).setChecked(True)
-        self.ed_search.setPlaceholderText(self._scope_defs[idx][2])
+        self._set_search_hint(idx)
         self.stack.setCurrentIndex(0 if idx == 0 else 1)
         self.chip_group.button(0).setChecked(True)
         # 来源筛选也记忆上次选择（默认「全部」= 历史行为）
@@ -265,12 +265,23 @@ class ModelsPage(QWidget):
     def _scope_key(self) -> str:
         return self._scope_defs[self.scope_group.checkedId()][1]
 
+    def _set_search_hint(self, idx: int) -> None:
+        """按选中范围设搜索框占位符（2026-12-06）
+
+        占位符是 `_scope_defs[idx][2]` 里的中文提示，切范围时才写进控件；
+        不套 T() 的话，英文模式下一切范围提示就退回中文（巡检抓到的那条）。
+        """
+        try:
+            self.ed_search.setPlaceholderText(T(self._scope_defs[idx][2]))
+        except Exception:
+            pass
+
     def _on_scope_toggled(self, idx, on):
         if not on:
             return
         key = self._scope_defs[idx][1]
         ui_state.set_value("model_scope", key)
-        self.ed_search.setPlaceholderText(self._scope_defs[idx][2])
+        self._set_search_hint(idx)
         self.stack.setCurrentIndex(0 if key == "local" else 1)
         if key == "local":
             self.refresh_stats()

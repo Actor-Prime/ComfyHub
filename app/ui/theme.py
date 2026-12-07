@@ -485,10 +485,55 @@ QGroupBox::title {
 }
 
 /* 修复进度条（不确定动画）：默认色是紫色，跟主题蓝不搭 */
-#FixProgress { background: #232a35; border: none; border-radius: 2px; }
-#FixProgress::chunk { background: #4c8dff; border-radius: 2px; }
-#FixProgress[status="ok"]::chunk { background: #3ecf8e; border-radius: 2px; }
-#FixProgress[status="fail"]::chunk { background: #f0616d; border-radius: 2px; }
+#FixProgress {
+    background: #1e2229;
+    border: none;
+    border-radius: 4px;
+    min-height: 8px;
+    max-height: 8px;
+}
+#FixProgress::chunk { background: #4c8dff; border-radius: 4px; }
+#FixProgress[status="ok"]::chunk { background: #3ecf8e; border-radius: 4px; }
+#FixProgress[status="fail"]::chunk { background: #f0616d; border-radius: 4px; }
+
+/* 下载状态条（2026-12-06）：修复窗口 / 安装向导里的常驻「下载中」条。
+   为什么单独做一块：下载阶段最耗时（CPU torch 126MB、CUDA 2.5GB、ROCm 640MB+），
+   而进度原先只在顶部一行文字里闪一下就没了。这里给一条一直可见的条 + 数字。 */
+#DownloadStrip {
+    background: #1a2028;
+    border: 1px solid #2c3442;
+    border-radius: 8px;
+}
+#DlTag {
+    color: #7f8d9f;
+    font-size: 11px;
+    background: transparent;
+}
+#DlName {
+    color: #cfe0f5;
+    font-size: 12px;
+    font-family: Consolas, "Cascadia Mono";
+    background: transparent;
+}
+#DlInfo {
+    color: #8fb7e8;
+    font-size: 12px;
+    font-family: Consolas, "Cascadia Mono";
+    background: transparent;
+}
+
+/* 环境安装向导的总体进度条 + 下载状态条里的文件进度条**共用这一份样式**
+   （2026-12-06 用户要求「做成跟环境安装那个一样的」）。
+   两条各自写一份必然走形：向导那条原来没指定 objectName，靠 Qt 原生样式画，
+   实测 20px 高、填充 #2f4d7f；修复窗口那条是 4px。现在统一成 8px + 品牌蓝。 */
+QProgressBar#EnvBar {
+    background: #1e2229;
+    border: none;
+    border-radius: 4px;
+    min-height: 8px;
+    max-height: 8px;
+}
+QProgressBar#EnvBar::chunk { background: #4c8dff; border-radius: 4px; }
 
 /* 页面底部常驻栏上方的分隔线（设置页 / 实例设置页） */
 #FooterSep { background: #2c3442; border: none; }
@@ -1193,6 +1238,9 @@ _CARD_IDS = {
     # 0.8.42 显卡监控小条：顶层贴边栏，QSS 画半透明背景+圆角（gpu_monitor.py
     # 已开 WA_StyledBackground，这里登记进卡片类让 polish_styled_bg 兜底也能覆盖）
     "GpuMonitor",
+    # 2026-12-06 下载状态条（修复窗口 / 安装向导共用）：QWidget 子类必须开
+    # WA_StyledBackground 才画得出 QSS 的底色+圆角，登记进卡片类由 polish 兜底
+    "DownloadStrip",
 }
 
 

@@ -102,6 +102,16 @@ _EN_REV = {}
 for _k, _v in _EN.items():
     _EN_REV.setdefault(_v, _k)
 
+# 所有译文值的集合：给巡检用。有些译文必须**故意保留中文**（如
+# 「中文搜索自动换词：写实→realistic …」的映射示例），它们在英文模式下
+# 当然是中文，但那是**正确结果**，不是漏译（2026-12-06 修）。
+_EN_VALUES = {v for v in _EN.values() if isinstance(v, str)}
+
+
+def is_translation_value(text: str) -> bool:
+    """这条文案是不是某个词表条目的**译文值**（英文模式下含中文属正常）"""
+    return isinstance(text, str) and text in _EN_VALUES
+
 
 def get_lang() -> str:
     return _LANG
@@ -134,17 +144,23 @@ def TK(name: str) -> str:
 def _tr(text: str, lang: str) -> str:
     """按目标语言翻译一条文案（en=查正向表，zh=查反向表恢复中文）
 
-    逐行翻译：侧栏导航项是「🏠\\n工作台」这种 emoji + 换行的多行文案，
-    整串查表永远查不到，所以按行拆开分别翻译再拼回去。
+    先查**整串**，再退化到逐行：侧栏导航项是「🏠\\n工作台」这种 emoji + 换行
+    的多行文案，整串查表查不到，必须按行拆开分别翻译再拼回去。
+    ⚠️ 顺序不能反（2026-12-06 修）：先拆行的话，「PySide6 轻量…（46MB 便携包）
+    \\n\\nPython 3.13 · PySide6 · MIT」这类**整串登记**的多行词永远命中不了 ——
+    关于框在英文模式下一直是中文，巡检抓到的就是它。
     """
     if not isinstance(text, str) or not text:
         return text
     table = _EN if lang == EN else _EN_REV
+    hit = table.get(text)
+    if hit is not None:
+        return hit
     if "\n" in text:
         parts = text.split("\n")
         new = [table.get(p, p) for p in parts]
         return "\n".join(new) if new != parts else text
-    return table.get(text, text)
+    return text
 
 
 def _translate_tree(root, lang: str = EN) -> int:
@@ -243,12 +259,63 @@ def _translate_tree(root, lang: str = EN) -> int:
     return n
 
 
+# 每个根窗口上次跑 retranslate 钩子时的语言：id(root) → "zh"/"en"。
+# 不能只看「语言变没变」：启动时 main 会先 set_lang(配置语言) 再建窗，
+# apply_language 拿到的 prev 已经是 en 了，只看 prev 的话钩子永远不跑，
+# 页面在中文态建出来的旧文案就一直留着（2026-12-06 实测踩到）。
+_HOOKED_LANG = {}
+
+
+def _retranslate_pages(root) -> int:
+    """语言**真的**变了之后，让「自己拼文案」的页面重算一遍（2026-12-06 新增）
+
+    为什么要这个钩子：控件树扫描只能翻「整条文案在词表里」的静态文本。
+    像设置页的「更新源：Gitee（主）→ GitHub（备用）　·　运行形态：安装版　·　
+    上次检查：12-06 00:25」是**拼接 + 带动态值**的行，词表永远命中不了 ——
+    apply_language 扫完它还是中文（巡检抓到的就是这类）。
+
+    约定：页面想参与就实现 `retranslate()`，内部用 T()/TK() 重算自己的文案，
+    **不要**做重活（不重跑检测线程、不置脏、不发网络请求）。没实现的页面
+    行为完全不变，所以这是向后兼容的增量机制。
+
+    ⚠️ 只在「语言发生变化」时调用（见 apply_language）：切页时的补扫
+    （main_window._apply_nav_page）语言没变，绝不能再跑一遍，否则每次切页
+    都白重算一次。
+    """
+    try:
+        from PySide6.QtWidgets import QStackedWidget
+    except Exception:
+        return 0
+    n = 0
+    for sw in root.findChildren(QStackedWidget):
+        for i in range(sw.count()):
+            w = sw.widget(i)
+            fn = getattr(w, "retranslate", None)
+            if not callable(fn):
+                continue
+            try:
+                fn()
+                n += 1
+            except Exception:       # 单页出错不能拖垮整窗切换
+                pass
+    return n
+
+
 def apply_language(root, lang: str = ZH) -> int:
     """设置语言并翻译整棵控件树；返回替换条数（0 = 没有可译项）
 
     2026-11-02：支持**双向**即时切换。之前中文模式直接 return 0，
     导致「英文 → 中文」只能重启才恢复（界面上残留英文）。
     现在英文查 _EN、中文查反向表 _EN_REV，两个方向都能就地换回来。
+
+    2026-12-06：语言真的变了 → 再跑一遍页面的 retranslate() 钩子，
+    补上「拼接行 / 带动态值的行」这类词表管不到的文案。
     """
+    prev = _LANG
     set_lang(lang)
-    return _translate_tree(root, _LANG)
+    n = _translate_tree(root, _LANG)
+    key = id(root)
+    if prev != _LANG or _HOOKED_LANG.get(key) != _LANG:
+        _HOOKED_LANG[key] = _LANG
+        n += _retranslate_pages(root)
+    return n

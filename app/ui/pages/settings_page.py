@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QPushButton, QGroupBox, QFormLayout, QMessageBox, QScrollArea,
     QFileDialog, QCheckBox, QSlider, QSpinBox, QDialog, QPlainTextEdit,
     QFrame, QRadioButton, QTableWidget, QTableWidgetItem, QHeaderView,
-    QProgressDialog,
+    QProgressDialog, QApplication,
 )
 
 from app.config import save_config, APP_VERSION
@@ -816,6 +816,14 @@ class SettingsPage(QWidget):
                          "出问题时把这个 zip 发给开发者")
         b_log.clicked.connect(self._export_logs)
         row_fb.addWidget(b_log)
+        # ---- 完整性自检（2026-12-06）----
+        # 客户不该拿 certutil 去比对我们发的 hash 文件：软件自己核对签名与结构，
+        # 客户只负责看结论。
+        self.b_selfcheck = QPushButton(T("完整性自检"))
+        self.b_selfcheck.setToolTip(
+            T("核对程序签名与目录结构，确认没有被替换或装坏；出问题时把结果截图发回"))
+        self.b_selfcheck.clicked.connect(self._run_selfcheck)
+        row_fb.addWidget(self.b_selfcheck)
         row_fb.addStretch(1)
         v3.addLayout(row_fb)
 
@@ -1171,6 +1179,45 @@ class SettingsPage(QWidget):
         FeedbackDialog(self).exec()
 
     # ------------------------------------------------------------ 导出日志包
+    def _run_selfcheck(self):
+        """完整性自检（2026-12-06）
+
+        取代「发 SHA256 附件让客户自己 certutil 比对」：软件自己核对签名指纹与
+        onedir 结构，客户只看结论。计算 exe 指纹要读 44MB（0.1~0.3 秒），
+        期间把按钮置灰并改文案，避免连点又不知道在干嘛。
+        """
+        from app import selfcheck
+        from app.i18n import T
+        self.b_selfcheck.setEnabled(False)
+        old = self.b_selfcheck.text()
+        self.b_selfcheck.setText(T("正在自检…"))
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            r = selfcheck.report(with_hash=True)
+        finally:
+            QApplication.restoreOverrideCursor()
+            self.b_selfcheck.setText(old)
+            self.b_selfcheck.setEnabled(True)
+
+        head = (T("✅ 自检通过：程序完整，签名与本体一致。")
+                if r.get("ok") else
+                T("⚠ 自检未通过：请把下面这段截图发给开发者。"))
+        if r.get("skipped"):
+            head = T("ℹ 源码运行（开发态），已跳过签名与指纹自检。")
+        lines = [head, ""]
+        for c in r.get("checks") or []:
+            mark = "✔" if c.get("ok") else "✘"
+            # 指纹单独缩一行展示，太长不折行看不清
+            if c.get("name") == T("程序指纹（SHA256）"):
+                lines.append(f"{mark} {c['name']}：")
+                lines.append("   " + c["detail"])
+            else:
+                detail = (": " + c["detail"]) if c.get("detail") else ""
+                lines.append(f"{mark} {c['name']}{detail}")
+        lines.append("")
+        lines.append(T("本机无需自行比对任何 hash 文件；有问题把这段发回即可。"))
+        QMessageBox.information(self, T("完整性自检"), "\n".join(lines))
+
     def _export_logs(self):
         """导出日志包（2026-12-02）：软件 / ComfyUI / 组件 一次打包，脱敏后交用户发出
 
@@ -1410,6 +1457,33 @@ class SettingsPage(QWidget):
             st["close_remembered"] = False
             save_config(self.cfg)       # 内部标记，立即落盘；不是表单字段
 
+    def retranslate(self):
+        """语言切换后重算「拼接 + 带动态值」的两处文案（2026-12-06）
+
+        本页这两条是运行时拼出来的：
+          · lb_upd_state   「更新源：…　·　运行形态：…　·　上次检查：…」
+          · lb_ai_profile  「模型画像：…　·　当前生效：…　·　能力：…」
+        控件树扫描只能整串查词表，拼出来的串永远命中不了，所以切语言后必须
+        按新语言重算一遍（内部全部走 T()/TK()）。
+
+        ⚠️ 只做「重算显示」：不重跑检测线程、不置脏、不写盘。
+        `_ai_refresh()` 会 `_touch_dirty()`，这里**不能**用它 —— 切个语言就
+        弹出「有未保存修改」是 bug 不是功能。
+        """
+        for fn in ("_refresh_update_state", "_refresh_ai_profile",
+                   "_refresh_hf_label"):
+            f = getattr(self, fn, None)
+            if callable(f):
+                try:
+                    f()          # 无参调用 = 「显示当前状态」分支，不触发测试
+                except Exception:
+                    pass
+        # 画像行（每个配置一行的「能力：…」）是整行重建出来的，得重建才跟得上
+        try:
+            self.plist.set_data(self._profs, self._ai_active)
+        except Exception:
+            pass
+
     def on_show(self):
         """每次切到本页时，把「外部可能被改过的设置」同步回控件。
 
@@ -1443,24 +1517,29 @@ class SettingsPage(QWidget):
     # ---------- 版本更新（2026-11-04）----------
     def _refresh_update_state(self):
         from app import updater
+        from app.i18n import T, TK
         st = self.cfg.get("settings") or {}
-        parts = ["更新源：Gitee（主）→ GitHub（备用）",
-                 "运行形态：" + ("便携版" if updater.is_portable() else "安装版")]
+        # 2026-12-06：这条是「拼接 + 带动态值」的行，词表命中不了整串，
+        # 逐段走 T()/TK() 才能翻；语言一变由 retranslate() 重算（见文件末尾）。
+        parts = [T("更新源：Gitee（主）→ GitHub（备用）"),
+                 (TK("upd.mode") or "运行形态：{v}").format(
+                     v=T("便携版") if updater.is_portable() else T("安装版"))]
         ts = st.get("update_last_check")
         if ts:
             import time as _t
-            parts.append("上次检查：" + _t.strftime("%m-%d %H:%M", _t.localtime(float(ts))))
+            parts.append((TK("upd.last") or "上次检查：{v}").format(
+                v=_t.strftime("%m-%d %H:%M", _t.localtime(float(ts)))))
         skipped = st.get("update_skipped_version")
         if skipped:
-            parts.append(f"已跳过版本：{skipped}")
+            parts.append((TK("upd.skip") or "已跳过版本：{v}").format(v=skipped))
         # 延后提醒的到期时间（动态值单独拼，别进词表）
         try:
             from app import update_notify
             _until = update_notify.snooze_until(st)
             import time as _t2
             if _until > _t2.time():
-                parts.append("提醒已延后至：" +
-                             _t2.strftime("%m-%d %H:%M", _t2.localtime(_until)))
+                parts.append((TK("upd.snooze") or "提醒已延后至：{v}").format(
+                    v=_t2.strftime("%m-%d %H:%M", _t2.localtime(_until))))
         except Exception:
             pass
         self.lb_upd_state.setText("　·　".join(parts))
@@ -1640,6 +1719,7 @@ class SettingsPage(QWidget):
         try:
             from app import ai_models
             from app import ai_profiles as _aip
+            from app.i18n import TK
             prof = self._ai_find(self._ai_active)
             if not prof:
                 self.lb_ai_profile.setText("")
@@ -1650,10 +1730,11 @@ class SettingsPage(QWidget):
             eff_max = ai_models.max_tokens_for(
                 mp, think, int(prof.get("max_tokens") or 4000))
             self.lb_ai_profile.setText(
-                "模型画像：" + ai_models.describe(mp)
-                + "　·　当前生效：思考=" + think
-                + "，输出上限=" + str(eff_max)
-                + "　·　能力：" + _aip.cap_text(prof.get("caps") or {}))
+                (TK("ai.profile")
+                 or "模型画像：{desc}　·　当前生效：思考={think}，输出上限={max}"
+                    "　·　能力：{caps}").format(
+                    desc=ai_models.describe(mp), think=think,
+                    max=eff_max, caps=_aip.cap_text(prof.get("caps") or {})))
         except Exception:
             self.lb_ai_profile.setText("")
 

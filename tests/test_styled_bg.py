@@ -42,6 +42,7 @@ _SELF_PAINTED = {
     "ComposerGhost", "ComposerSend",                 # QPushButton（AI 输入区）
     "TbClose",                                       # QPushButton（标题栏关闭）
     "StatBar", "FixProgress",                        # QProgressBar
+    "EnvBar",                                        # QProgressBar（向导总体条 + 下载状态条）
     "LogConsole",                                    # QPlainTextEdit
     "SnapHint",                                      # QLabel（快照页顶部说明条）
     "BannerScrim",                                   # 自绘 QFrame（QPainterPath）

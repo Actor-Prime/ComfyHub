@@ -104,19 +104,42 @@ def main():
     check("返回结构带上 rocm 方案", bool(info.get("rocm")))
 
     # ---------- 3. 失败回退 CPU ----------
+    # 2026-12-06：回退前会先探「本地 torch 还能不能用」，能 import 且是 CPU 版
+    # 就跳过重装（否则又要下一遍 126MB）。所以这里要显式控制 run：
+    #   3a torch 已不可用（run 失败）→ 必须重装 CPU
+    #   3b torch 仍可用 → 跳过重装
     logs2, calls2 = [], []
+    orig_run3 = bk.run
     bk.detect_gpu = lambda *a, **k: g780
     bk.install_torch = lambda py, variant, **kw: (
         calls2.append(variant), variant == "cpu")[1]     # rocm 失败、cpu 成功
+    bk.run = lambda *a, **k: _FakeProc(stdout="", returncode=1)
     try:
         info2 = bk.install_torch_for_gpu("py.exe", "mirror", log=logs2.append)
     finally:
-        bk.detect_gpu, bk.install_torch = orig_detect, orig_install
-    check("ROCm 失败后自动回退 CPU", calls2 == ["rocm-gfx1100", "cpu"], str(calls2))
+        bk.detect_gpu, bk.install_torch, bk.run = orig_detect, orig_install, orig_run3
+    check("ROCm 失败 + 本地 torch 已不可用 → 自动回退重装 CPU",
+          calls2 == ["rocm-gfx1100", "cpu"], str(calls2))
     check("回退日志点明原因与后续动作",
           "已回退 CPU 版" in "\n".join(logs2), "\n".join(logs2)[:120])
     check("回退后 variant 记为 cpu", info2.get("variant") == "cpu",
           str(info2.get("variant")))
+    check("回退日志不再声称「安装完成（CUDA）」",
+          "（CUDA）" not in "\n".join(logs2), "\n".join(logs2)[-160:])
+
+    logs3, calls3 = [], []
+    bk.detect_gpu = lambda *a, **k: g780
+    bk.install_torch = lambda py, variant, **kw: (
+        calls3.append(variant), variant == "cpu")[1]
+    bk.run = lambda *a, **k: _FakeProc(stdout="2.15.0+cpu\ncpu\n\n")
+    try:
+        info3b = bk.install_torch_for_gpu("py.exe", "mirror", log=logs3.append)
+    finally:
+        bk.detect_gpu, bk.install_torch, bk.run = orig_detect, orig_install, orig_run3
+    check("ROCm 失败但本地 CPU 版仍可用 → 不重复下载 126MB",
+          calls3 == ["rocm-gfx1100"], str(calls3))
+    check("跳过重装时日志写明原因",
+          "跳过重装" in "\n".join(logs3), "\n".join(logs3)[-120:])
 
     # ---------- 4. 源码接线（防回归：调用点又走回 gpu.torch_variant） ----------
     def _code_only(path):

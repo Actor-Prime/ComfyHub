@@ -246,18 +246,24 @@ def remove(st: dict, pid: str) -> tuple:
 
 
 def cap_text(caps: dict) -> str:
-    """能力摘要（UI 用）：支持 / 不支持 / 未验证 三态分开说"""
+    """能力摘要（UI 用）：支持 / 不支持 / 未验证 三态分开说
+
+    2026-12-06：分词走 T()。原来整串是中文拼死的，英文模式下设置页
+    「能力：工具调用 支持 · 识图 支持」永远不翻（巡检抓到的就是它）。
+    中文模式下 T() 恒等，`tests/test_ai_profiles.py` 的 4a 断言不受影响。
+    """
+    from app.i18n import T
     caps = caps if isinstance(caps, dict) else {}
 
     def one(v):
         if v is True:
-            return "支持"
+            return T("支持")
         if v is False:
-            return "不支持"
-        return "未验证"
+            return T("不支持")
+        return T("未验证")
 
-    return "工具调用 %s · 识图 %s" % (one(caps.get("tools")),
-                                      one(caps.get("vision")))
+    return "%s %s · %s %s" % (T("工具调用"), one(caps.get("tools")),
+                              T("识图"), one(caps.get("vision")))
 
 
 def unsuitable(caps: dict) -> list:

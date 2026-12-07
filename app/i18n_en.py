@@ -481,6 +481,7 @@ EN_DICT = {
     "下载任务": "Downloads",
     "暂无下载任务": "No download tasks",
     "下载中": "Downloading",
+    "已暂停": "Paused",
     "完成": "Done",
     "重试": "Retry",
     "复制详情": "Copy details",
@@ -526,6 +527,9 @@ EN_DICT = {
     "正在安装环境": "Installing environment",
     "准备中…": "Preparing…",
     "跳过此步 ▶": "Skip this step ▶",
+    "选择本地压缩包…": "Pick local zip…",
+    "已手动下载 ComfyUI 源码 zip？选中它就不再联网下载":
+        "Already downloaded the ComfyUI source zip? Pick it and skip the network",
     "修复模式：检测 → 补装 → 复验（自动连跑）…":
         "Repair mode: detect → install → re-verify (runs automatically)…",
     "全新安装（空目录）：自动执行全部步骤…":
@@ -2299,6 +2303,79 @@ EN_DICT = {
         "Qwen3.5-4B-Uncensored (HauhauCS · vision + tools)",
     "Qwen3.6-35B-A3B Q6（HauhauCS 无审查 · 看图 大杯）":
         "Qwen3.6-35B-A3B Q6 (HauhauCS uncensored · vision, large)",
+    # ---------- 2026-12-06：巡检 19 条收尾 ----------
+    # 工作台快捷指令条（ai_page 用 "⚡ " + 中文 拼按钮文案，所以键带 emoji）
+    "⚡ 体检": "⚡ Health check",
+    "⚡ 队列": "⚡ Queue",
+    "⚡ 工作流": "⚡ Workflows",
+    "⚡ 最近报错": "⚡ Recent errors",
+    # 插件表格状态格（行内 QLabel，不是 item）
+    "已禁用": "Disabled",
+    # 模型库搜索框占位符（按范围切换，三处调用都走 T()）
+    "搜索本地模型文件名或类别名（实时过滤）":
+        "Search local model name or category (live filter)",
+    # AI 能力三态（ai_profiles.cap_text 的分词，拼成「工具调用 支持 · 识图 支持」）
+    "工具调用": "tool calling",
+    "识图": "vision",
+    "支持": "supported",
+    "不支持": "not supported",
+    "未验证": "unverified",
+    # AI 模型画像（ai_models.describe 的分词）
+    "思考可调": "thinking adjustable",
+    "未知": "unknown",
+    "思考不可调": "thinking not adjustable",
+    "无法关闭思考": "thinking cannot be disabled",
+    "支持工具调用": "tool calling supported",
+    "可能不支持工具调用": "tool calling may be unsupported",
+    # 设置页「更新状态」条（静态段；带动态值的段走 EN_KEYED）
+    "更新源：Gitee（主）→ GitHub（备用）":
+        "Update source: Gitee (primary) → GitHub (fallback)",
+    "便携版": "portable",
+    "安装版": "installed",
+    # 工作台「实例目录」卡片的名字（图标另行拼接，见 home_page._dir_card）
+    "模型 models": "models",
+    "插件 custom_nodes": "custom_nodes",
+    "输入 input": "input",
+    "输出 output": "output",
+    "工作流 workflows": "workflows",
+    "（未选择实例）": "(no instance selected)",
+    # AI 配置行按钮（cap_text 的三态已在上面；「能力：」前缀早有词条）
+    "编辑": "Edit",
+    # AI 模型族显示名（ai_models._TABLE 的 label，数据层保持中文，显示处 T()）
+    "小米 MiMo": "MiMo (Xiaomi)",
+    "智谱 GLM": "GLM (Zhipu)",
+    "通义 Qwen3": "Qwen3 (Tongyi)",
+    "DeepSeek 推理版": "DeepSeek Reasoner",
+    "OpenAI 推理系": "OpenAI reasoning",
+    "未知模型": "Unknown model",
+    # ---------- 2026-12-06：完整性自检（设置页关于区 + selfcheck.py）----------
+    "完整性自检": "Integrity check",
+    "核对程序签名与目录结构，确认没有被替换或装坏；出问题时把结果截图发回":
+        "Verify the program signature and folder layout; if something is wrong, "
+        "send a screenshot of the result back to us",
+    "正在自检…": "Checking…",
+    "✅ 自检通过：程序完整，签名与本体一致。":
+        "✅ Self-check passed: the program is intact and the signature matches.",
+    "⚠ 自检未通过：请把下面这段截图发给开发者。":
+        "⚠ Self-check failed — please send a screenshot of this to the developer.",
+    "ℹ 源码运行（开发态），已跳过签名与指纹自检。":
+        "ℹ Running from source (development), signature and fingerprint checks skipped.",
+    "本机无需自行比对任何 hash 文件；有问题把这段发回即可。":
+        "You never need to compare hash files yourself; just send this back if "
+        "something looks wrong.",
+    "运行形态": "Build type",
+    "源码运行（开发态），不做签名与指纹自检":
+        "source run (development) — no signature or fingerprint check",
+    "程序本体": "Program file",
+    "找不到正在运行的 exe": "the running exe could not be found",
+    "程序目录结构": "Program folder layout",
+    "关键文件齐全": "all key files present",
+    "缺少：": "missing: ",
+    "数字签名": "Digital signature",
+    "签名指纹与本软件一致": "signature thumbprint matches this build",
+    "未配置预期签名指纹": "no expected thumbprint configured",
+    "找不到程序本体": "the program file could not be found",
+    "程序指纹（SHA256）": "Program fingerprint (SHA256)",
 }
 
 # 符号键词表：带 {占位符} 的多行模板（PRD 5.1.3 的 SSH 失败引导文案）。
@@ -2349,6 +2426,16 @@ EN_KEYED = {
     "ssh_fail.short": "Can't reach SSH: `{host}:{port}` is not responding.",
     # 附在通用长文末尾的异常原文（一般是英文）
     "ssh_fail.detail": "({detail})",
+    # ---------- 2026-12-06：拼接行（带动态值，中文原文在调用点）----------
+    # 键的用法：`(TK("ai.profile") or "中文模板").format(...)`；
+    # 占位符必须原样保留，否则 .format() 会抛 KeyError。
+    "ai.ctx": "context ≈ {v}",
+    "ai.profile": ("Model: {desc}\u3000·\u3000active: thinking={think}, "
+                   "output cap={max}\u3000·\u3000capabilities: {caps}"),
+    "upd.mode": "Build: {v}",
+    "upd.last": "Last check: {v}",
+    "upd.skip": "Skipped version: {v}",
+    "upd.snooze": "Reminder snoozed until: {v}",
 }
 
 

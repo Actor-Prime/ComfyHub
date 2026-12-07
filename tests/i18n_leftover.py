@@ -70,6 +70,17 @@ NOISE = (
 DYNAMIC_OBJECTS = {"LogConsole": "运行日志台，整体跳过",
                    "AiPersona": "AI 人设提示词模板（给模型的中文指令，不翻）"}
 
+# 用户自己的数据（objectName / 祖先 objectName）→ 不是界面文案，整体跳过。
+# 判据与 AiPersona 同理：翻译它等于**改用户内容**，不是补漏译（2026-12-06）。
+#   ChatRow   AI 对话的气泡/选项按钮：内容是用户输入、AI 回复、历史会话回放
+#   RowTitle/RowDesc/TbMeta  工具台卡片的名称/描述/元信息：值来自用户
+#            自己写的 config.json（如 Krea2 灵感工坊），换语言也不该跟着变
+USER_DATA_OBJECTS = {
+    "RowTitle": "工具台名称（用户 config.json 的 name）",
+    "RowDesc": "工具台描述（用户 config.json 的 desc）",
+    "TbMeta": "工具台元信息（模板名等，来自用户配置/工作流文件名）",
+}
+
 # 页面类名 → 导航名（报告里按页面分组用；不用 nav 文本，避免又受语言影响）
 PAGE_NAME = {
     "HomePage": "工作台", "ComfyuiPage": "ComfyUI", "PluginsPage": "插件管理",
@@ -79,6 +90,7 @@ PAGE_NAME = {
 }
 
 from app.config import load_config       # noqa: E402
+from app import i18n as _i18n           # noqa: E402
 from app.ui import main_window as mw     # noqa: E402
 
 # 巡检是**非交互**程序：任何模态弹窗（检测失败的提示框、错误对话框）都会让
@@ -107,23 +119,67 @@ win.nav.setCurrentRow(0)
 app.processEvents()
 trace('10 个页面切完并回到工作台')
 
+user_data_hits = []    # (控件类型, 页面, 原因) 用户数据，不算残留
+
+
+def _page_of(w):
+    """控件所属页面名（沿父链走到 stack 的直接子控件）"""
+    p = w.parent()
+    while p is not None:
+        if p.parent() is win.stack:
+            return PAGE_NAME.get(p.__class__.__name__, p.__class__.__name__)
+        p = p.parent()
+    return "-"
+
+
+def _user_data_reason(w):
+    """用户/运行时内容 → 返回原因；否则返回空串（2026-12-06）
+
+    词表只覆盖界面文案。这些控件的文字是用户自己的数据（AI 对话正文、
+    工具台 name/desc、工作流模板名），翻它等于改用户内容 —— 与 AiPersona
+    同理，列为例外而不是补词。
+    """
+    name = w.objectName()
+    if name in USER_DATA_OBJECTS:
+        return USER_DATA_OBJECTS[name]
+    p = w.parent()
+    while p is not None:
+        if p.objectName() == "ChatRow":
+            return "AI 对话内容（用户消息 / AI 回复 / 选项按钮）"
+        p = p.parent()
+    return ""
+
+
+def _put(t, kind, w):
+    """记一条残留；用户数据 / 已译值先剔除（否则巡检永远清不干净）"""
+    why = _user_data_reason(w)
+    if why:
+        user_data_hits.append((kind, _page_of(w), why))
+        return
+    # 有些译文必须**故意保留中文**（「中文搜索自动换词：写实→realistic …」）。
+    # 这类串是词表的**值**，英文模式下当然是中文 —— 是正确结果，不是残留。
+    if _i18n.is_translation_value(t):
+        return
+    left.setdefault(t, kind)
+
+
 left = {}          # 原文 -> 控件类型（控件树静态文本，2 列口径，与补强前一致）
 for w in win.findChildren(QLabel):
     t = w.text()
     if t and CJK.search(t):
-        left.setdefault(t, "QLabel")
+        _put(t, "QLabel", w)
 for w in win.findChildren(QAbstractButton):
     t = w.text()
     if t and CJK.search(t):
-        left.setdefault(t, "Button")
+        _put(t, "Button", w)
 for w in win.findChildren(QGroupBox):
     t = w.title()
     if t and CJK.search(t):
-        left.setdefault(t, "GroupBox")
+        _put(t, "GroupBox", w)
 for w in win.findChildren(QLineEdit):
     for t in (w.placeholderText(), w.toolTip()):
         if t and CJK.search(t):
-            left.setdefault(t, "LineEdit")
+            _put(t, "LineEdit", w)
 for w in win.findChildren(QTabWidget):
     for i in range(w.count()):
         if CJK.search(w.tabText(i)):
@@ -135,16 +191,6 @@ for w in win.findChildren(QTableWidget):
             left.setdefault(it.text(), "Header")
 
 base_n = len(left)
-
-
-def _page_of(w):
-    """控件所属页面名（沿父链走到 stack 的直接子控件）"""
-    p = w.parent()
-    while p is not None:
-        if p.parent() is win.stack:
-            return PAGE_NAME.get(p.__class__.__name__, p.__class__.__name__)
-        p = p.parent()
-    return "-"
 
 
 def _kind_of(w):
@@ -341,6 +387,13 @@ print(f"残留 {len(out)} 条 → {path}")
 print(f"  其中控件树静态文本 {base_n} 条（补强前基线口径，未变）"
       f" + 文本控件 {len(uniq_hits)} 条 + 详情正文 {len(detail_hits)} 条")
 print(f"  已按动态串过滤 {len(skipped_dynamic)} 行（时间/日期/路径/UNC/环境变量/URL/日志台/提示词模板）")
+if user_data_hits:
+    uniq_ud = {}
+    for kind, page, why in user_data_hits:
+        uniq_ud.setdefault(why, []).append(f"{kind}@{page}")
+    print(f"  已按「用户数据」跳过 {len(user_data_hits)} 处（不是界面文案，不翻）：")
+    for why, items in uniq_ud.items():
+        print(f"    · {why}：{len(items)} 处（{', '.join(sorted(set(items)))}）")
 if uniq_hits:
     print("\n文本控件命中（控件 / 页面 / 原文）：")
     for kind, page, line in uniq_hits:

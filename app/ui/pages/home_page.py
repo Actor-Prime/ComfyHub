@@ -406,9 +406,11 @@ class HomePage(QWidget):
         v = QVBoxLayout(f)
         v.setContentsMargins(16, 12, 16, 12)
         v.setSpacing(3)
-        t = QLabel(f"{icon}  {name}")
+        # 文案走 T()：图标单独留、名字进词表（「📦  模型 models」整串做键的话，
+        # emoji 改一次就整条失配；2026-12-06 巡检抓到的就是这条）
+        t = QLabel(f"{icon}  {T(name)}")
         t.setStyleSheet("color:#e6edf7; font-size:13px; font-weight:bold; background:transparent;")
-        d = QLabel(sub or "实例根目录")
+        d = QLabel(T(sub or "实例根目录"))
         d.setStyleSheet("color:#7f8b9c; font-size:11px; background:transparent;")
         v.addWidget(t)
         v.addWidget(d)
@@ -423,7 +425,7 @@ class HomePage(QWidget):
             if os.path.isdir(target):
                 os.startfile(target)
         f.mousePressEvent = lambda e: _open()
-        self._dir_cards.append((f, subpath, d))
+        self._dir_cards.append((f, subpath, d, t, icon, name))
         return f
 
     # ---------- 数据 ----------
@@ -465,10 +467,24 @@ class HomePage(QWidget):
 
     def _refresh_dir_names(self):
         inst = self.mainwin.current_inst()
-        for _f, sub, d_lb in self._dir_cards:
-            hint = ("（未选择实例）" if not inst
-                    else (sub or "实例根目录"))
+        for item in self._dir_cards:
+            _f, sub, d_lb = item[0], item[1], item[2]
+            hint = (T("（未选择实例）") if not inst
+                    else T(sub or "实例根目录"))
             d_lb.setText(hint)
+
+    def retranslate(self):
+        """语言切换后重设目录卡的标题（2026-12-06）
+
+        标题是「图标 + 名字」拼出来的（`📦  模型 models`），控件树扫描按整串
+        查表永远命中不了；这里按存下来的 icon/name 重拼一遍。
+        """
+        for _f, _sub, _d, t_lb, icon, name in self._dir_cards:
+            try:
+                t_lb.setText(f"{icon}  {T(name)}")
+            except Exception:
+                pass
+        self._refresh_dir_names()
 
     def _refresh(self):
         r = sysinfo.ram_info()

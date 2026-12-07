@@ -5,7 +5,9 @@
 资产命名约定：
   · 安装版：ComfyHub_Setup_<版本>.exe   （静默：/S）
   · 便携版：ComfyHub_Portable_<版本>.zip（**发版时需额外上传**；缺了就提示手动下载）
-  · 可选：SHA256SUMS.txt（有则校验，无则只做签名校验）
+  · 校验值：默认从 Release **说明正文**取（`SHA256: <hash>  <文件名>`），
+    兼容旧版 SHA256SUMS.txt 附件。2026-12-06 起不再上传校验附件 ——
+    完整性由 app/selfcheck.py 在软件内自检，不该让客户自己比对 hash。
 
 安全：验证 Authenticode 签名指纹（自签证书）——只保证"包是我们发的"，
      首次安装仍可能被 SmartScreen 拦一次，属预期（已在安装说明里写过）。
@@ -17,6 +19,7 @@
 """
 import hashlib
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -164,6 +167,25 @@ def fetch_latest(timeout: int = 20, only: str = "") -> dict:
     raise OSError("所有下载源都不可用（" + "；".join(errors) + "）")
 
 
+_SHA_LINE = re.compile(r"(?i)([0-9a-f]{64})[\s*|]+([\w.\-]+\.(?:exe|zip))")
+
+
+def parse_notes_sha(text: str) -> dict:
+    """从 Release 说明正文里取校验值（2026-12-06）
+
+    约定写法（正文任意位置，发版后可编辑自补）：
+        SHA256: <64 位 hash>  ComfyHub_Setup_0.8.53.exe
+
+    为什么改成写正文：校验值当附件发出去，等于让客户自己 certutil 比对 ——
+    用户既不知道比什么，也不懂不匹配意味着什么。完整性改由软件自检承担，
+    正文里的 hash 只给**更新链路自己**下载后核对用。
+    """
+    out = {}
+    for h, name in _SHA_LINE.findall(text or ""):
+        out[name] = h.lower()
+    return out
+
+
 def parse_sha256sums(text: str) -> dict:
     """解析 `sha256  文件名` 每行一条（兼容 * 前缀与多余空格）"""
     out = {}
@@ -221,6 +243,9 @@ def check(cfg: dict = None, force: bool = False) -> dict:
     if not force and skipped and not is_newer(latest, skipped):
         has = False
     sums = fetch_sha256sums(info.get("assets") or {}) if has and name else {}
+    if not sums and has and name:
+        # 附件已取消（2026-12-06）→ 退到说明正文取；再取不到就只做签名校验
+        sums = parse_notes_sha(info.get("notes") or "")
     return {"ok": True, "has_update": has, "current": APP_VERSION, "latest": latest,
             "tag": info["tag"], "notes": info["notes"], "page": info["page"],
             "asset_name": name, "asset_url": url, "portable": portable,
