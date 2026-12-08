@@ -138,6 +138,20 @@ _AMD_ROCM_INDEX = {
 #   · 原生 gfx1103 内核 → **不需要 HSA_OVERRIDE_GFX_VERSION 伪装**
 _AMD_STABLE_INDEX = "https://stable.repo.amd.com/rocm/whl-next/"
 
+# 已在真机跑通的版本组合（2026-12-08，客户 cjj 的 780M 现场）
+#
+# 为什么不「取最新」：pip 不钉版本会拿 2.15.0+rocm10.2.0，而本机没有 AMD 卡，
+# 那条路只验到 import（HIP 7.17 加载成功），**没人见过它在 780M 上出图**。
+# 客户这套是唯一跑通了完整链路的组合：
+#     ComfyUI 启动 → Total VRAM 7351 MB → Device: cuda:0 ... 780M : native
+#     → DynamicVRAM enabled → 实例 102 秒就绪
+# 所以 780M 优先钉这个组合；源里下架时自动退回「取最新」，不把用户卡死。
+#
+# 值 = (torch, torchvision, torchaudio)，均为 +rocm10.0.0 构建。
+_AMD_VERIFIED_COMBO = {
+    "gfx1103": ("2.13.0+rocm10.0.0", "0.28.0+rocm10.0.0", "2.11.0.2+rocm10.0.0"),
+}
+
 # 该源已发布的 torch device 架构（2026-12-08 抓取，28 个）
 _AMD_DEVICE_ARCHS = {
     "gfx1010", "gfx1011", "gfx1012", "gfx1030", "gfx1031", "gfx1032",
@@ -1943,6 +1957,56 @@ def _torch_post_check(python_exe: str, variant: str, log=print) -> bool:
     return True
 
 
+def _multiarch_pkgs(arch: str, combo: tuple | None = None) -> list:
+    """拼 AMD 多架构包名。combo 非空 → 钉版本（见 _AMD_VERIFIED_COMBO）
+
+    注意 torchaudio 不带 device extra：AMD 只给 torch/torchvision 发了
+    按架构拆的内核包，torchaudio 是通用 wheel（客户现场命令同样如此）。
+    """
+    if combo:
+        return ["torch[device-%s]==%s" % (arch, combo[0]),
+                "torchvision[device-%s]==%s" % (arch, combo[1]),
+                "torchaudio==%s" % combo[2]]
+    return ["torch[device-%s]" % arch,
+            "torchvision[device-%s]" % arch,
+            "torchaudio"]
+
+
+def _ver_gone(blob: str) -> bool:
+    """pip 输出里是否表明「这个版本/包在源里不存在」（区别于网络中断）
+
+    钉版本装不上时只有两种可能：版本被下架、或网断了。前者该退回最新版，
+    后者该让用户重试 —— 混在一起处理会让网络差的用户白等一轮完整下载。
+    """
+    b = blob or ""
+    return ("No matching distribution" in b
+            or "Could not find a version" in b
+            or "from versions: none" in b)
+
+
+def _wheels_purge_combo(wdir: str, combo: tuple) -> int:
+    """删掉 wdir 里属于 combo 的残留 wheel（钉版本退回最新版前必须清）
+
+    不清的后果：目录里同时躺着 2.13.0 的 torch 和 2.15.0 的 device 包，
+    第 2 段 `--no-index --find-links` 会挑出互相不匹配的一对，装完 import 就崩。
+    """
+    if not wdir or not os.path.isdir(wdir):
+        return 0
+    keys = [v.split("+")[0] + "+" + v.split("+")[1] for v in combo if "+" in v]
+    n = 0
+    for f in os.listdir(wdir):
+        if not f.endswith(".whl"):
+            continue
+        if any(k.replace("+", "_").lower() in f.lower().replace("+", "_")
+               for k in keys):
+            try:
+                os.remove(os.path.join(wdir, f))
+                n += 1
+            except OSError:
+                pass
+    return n
+
+
 def _install_torch_multiarch(python_exe: str, arch: str, variant: str,
                              log=print, prog=None, control=None,
                              wheels_dir: str | None = None) -> bool:
@@ -1959,14 +2023,15 @@ def _install_torch_multiarch(python_exe: str, arch: str, variant: str,
       2. 下完才 uninstall + `--no-index --find-links` 本地装（秒装，不重复下载）
     以前「先卸再下」的写法，一下失败机器上连能用的 CPU 版都没了。
     """
-    pkgs = ["torch[device-%s]" % arch,
-            "torchvision[device-%s]" % arch,
-            "torchaudio"]
+    combo = _AMD_VERIFIED_COMBO.get(arch)
+    pkgs = _multiarch_pkgs(arch, combo)
     wdir = wheels_dir or os.path.join(os.path.dirname(python_exe), "wheels")
     log("AMD 多架构包（官方源）：%s" % " + ".join(pkgs))
+    if combo:
+        log("　　版本：已真机验证的组合（780M 上跑通 ComfyUI 出图链路）")
     log("　　gfx %s 原生内核 —— 不需要 HIP SDK，也不需要 HSA_OVERRIDE_GFX_VERSION"
         % arch)
-    log("　　源：%s（下载约 0.6~1.2 GB，比 nightly 的 3~5 GB 小得多）"
+    log("　　源：%s（下载约 0.4~1.2 GB，比 nightly 的 3~5 GB 小得多）"
         % _AMD_STABLE_INDEX)
     try:
         os.makedirs(wdir, exist_ok=True)
@@ -1974,12 +2039,35 @@ def _install_torch_multiarch(python_exe: str, arch: str, variant: str,
         log("⚠️ 无法创建下载目录 %s（改用 pip 缓存）：%s" % (wdir, str(e)[:80]))
         wdir = ""
 
+    def _download(pkgs_):
+        """下到 wdir；返回 (ok, pip 输出)。无 wdir 时直接放行给第 2 段"""
+        if not wdir:
+            return True, ""
+        seen: list = []
+
+        def _cap(line):
+            seen.append(str(line))
+            log(line)
+
+        ok_ = pip_install(python_exe, pkgs_, _AMD_STABLE_INDEX, log=_cap,
+                          prog=prog, subcmd="download",
+                          extra=["-d", wdir], timeout=10800)
+        return ok_, "\n".join(seen)
+
     # ---- 第 1 段：只下载，不动现有环境 ----
     if wdir:
         log("先下载到 %s（下载失败时旧 torch 保持可用）…" % wdir)
-        if not pip_install(python_exe, pkgs, _AMD_STABLE_INDEX, log=log,
-                           prog=prog, subcmd="download",
-                           extra=["-d", wdir], timeout=10800):
+        ok, blob = _download(pkgs)
+        if not ok and combo and _ver_gone(blob):
+            # 已验证版本被下架：退回最新版。不清残留的话，目录里会同时躺着
+            # 2.13.0 的 torch 和 2.15.0 的 device 包，第 2 段会装出互相不匹配的一对。
+            n = _wheels_purge_combo(wdir, combo)
+            log("⚠️ 已验证版本 %s 在源里已不存在（清掉 %d 个残留），"
+                "退回最新版重试…" % (combo[0], n))
+            pkgs = _multiarch_pkgs(arch, None)
+            log("改用最新版：%s" % " + ".join(pkgs))
+            ok, blob = _download(pkgs)
+        if not ok:
             log("❌ 下载失败 —— 现有 torch 保持原样，可直接重试（已下的部分会复用）")
             return False
 
@@ -1992,8 +2080,20 @@ def _install_torch_multiarch(python_exe: str, arch: str, variant: str,
     except Exception as e:                  # noqa: BLE001
         log("⚠️ 卸载旧 torch 失败（继续尝试安装）：%s" % str(e)[:120])
     extra = ["--no-index", "--find-links", wdir] if wdir else None
-    ok = pip_install(python_exe, pkgs, _AMD_STABLE_INDEX, log=log,
+    seen2: list = []
+
+    def _cap2(line):
+        seen2.append(str(line))
+        log(line)
+
+    ok = pip_install(python_exe, pkgs, _AMD_STABLE_INDEX, log=_cap2,
                      prog=prog, extra=extra, timeout=10800)
+    if not ok and combo and _ver_gone("\n".join(seen2)):
+        # wdir 创建失败、或下载阶段没暴露「版本不存在」时，这里兜最后一次
+        log("⚠️ 已验证版本装不上（源里已无该版本），退回最新版重装…")
+        pkgs = _multiarch_pkgs(arch, None)
+        ok = pip_install(python_exe, pkgs, _AMD_STABLE_INDEX, log=log,
+                         prog=prog, extra=extra, timeout=10800)
     if not ok:
         log("❌ AMD 多架构包没装上（源不通，或该架构没有对应版本）")
         return False
@@ -2224,7 +2324,7 @@ def install_torch_for_gpu(python_exe: str, mirror: str,
     if plan:
         log(f"后端: ROCm（{plan['note']}）")
         if plan.get("multiarch"):
-            log("开始安装 torch（%s）—— AMD 官方多架构包，下载约 0.6~1.2 GB，"
+            log("开始安装 torch（%s）—— AMD 官方多架构包，下载约 0.4~1.2 GB，"
                 "只从 AMD 官方源下载，请耐心等待…" % variant)
         else:
             log(f"开始安装 torch（{variant}），ROCm 包约 3~5GB（比 CUDA 版更大），"

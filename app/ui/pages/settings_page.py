@@ -338,6 +338,24 @@ class SettingsPage(QWidget):
         self._err_widgets = []          # 保存失败被标红的控件（下次改动时清掉红框）
         self._dirty_watch = DirtyWatcher(self, self._refresh_dirty)
 
+    def _apply_autostart(self) -> bool:
+        """按复选框状态写/删注册表启动项；返回是否真的改动过
+
+        失败时把复选框拨回真实状态 —— 不能界面上打着勾、注册表里其实没有，
+        用户会以为下次开机会自己起来。
+        """
+        from app import autostart as _as
+        want = self.ck_autostart.isChecked()
+        if want == _as.is_enabled():
+            return False
+        ok, err = _as.enable() if want else _as.disable()
+        if not ok:
+            QMessageBox.warning(self, "ComfyHub",
+                                "设置开机自启失败：\n%s" % (err or "未知错误"))
+            self.ck_autostart.setChecked(_as.is_enabled())
+            return False
+        return True
+
     def _collect_settings(self, hf_endpoint: str | None = None,
                           tools_dir: str | None = None) -> dict:
         """把控件当前状态收集成 settings 字典。
@@ -589,6 +607,26 @@ class SettingsPage(QWidget):
         # 「模型库顶部常显选装组件包」开关 0.8.47 已删（客户：用户需要会自己下，
         # 没必要搞这些）；同版本又把组件包功能整体删除，这里不再有任何相关项。
         root.addWidget(g2)
+
+        # ---- 启动（2026-12-08）：开机自启，默认关闭 ----
+        # 状态直接读注册表，不落 cfg：这是系统状态不是配置项。
+        # 所以它不进 _collect_settings，保存时单独应用（见 _apply_autostart）。
+        from app import autostart as _as
+        g_start = QGroupBox("启动")
+        f_start = QFormLayout(g_start)
+        self.ck_autostart = QCheckBox("开机时自动启动 ComfyHub")
+        self.ck_autostart.setChecked(_as.is_enabled())
+        _as_ok = _as.is_supported()
+        self.ck_autostart.setEnabled(_as_ok)
+        f_start.addRow("", self.ck_autostart)
+        tip_start = QLabel(
+            "开机后只驻留托盘，不弹窗口；点托盘图标再打开。"
+            "移动程序目录后会自动更正路径。" if _as_ok
+            else "开发模式下不写入系统启动项（打包版可用）")
+        tip_start.setWordWrap(True)
+        tip_start.setStyleSheet("color:#888;")
+        f_start.addRow("", tip_start)
+        root.addWidget(g_start)
 
         # ---- 自定义主题的显隐与初值 ----
         self._refresh_bg_label()
@@ -2089,13 +2127,21 @@ class SettingsPage(QWidget):
         # 基线口径统一走 _diff_base / _diff_pairs（与底栏脏提示完全同口径，
         # 免得「底栏说有 2 项」而确认框里列出 3 条）
         changes = self._diff_pairs(pending)
-        if not changes:
+        # 开机自启是系统状态（不落 cfg）：单独算一项改动。否则「只勾了自启」
+        # 会因为 changes 为空直接 return，用户以为存了、其实注册表一个字没写。
+        from app import autostart as _as
+        as_pending = self.ck_autostart.isChecked() != _as.is_enabled()
+        if not changes and not as_pending:
             self.lb_saved.setText("没有改动，无需保存")
             return
         # 用户要求（2026-11-06）：保存前列出改了什么，防手滑改错配置后无感落盘
-        if not confirm_changes(self, "系统设置", changes, "保存设置"):
+        # 只有自启一项时不必弹确认框：复选框是用户刚点的，意图已经很明确
+        if changes and not confirm_changes(self, "系统设置", changes, "保存设置"):
             self.lb_saved.setText("已取消，未保存任何修改")
             return
+        # 放在确认之后：用户点「取消」时注册表也不能被改
+        if as_pending:
+            self._apply_autostart()
         st.update(pending)
         old_lang = str(old.get("lang", "zh"))
         save_config(self.cfg)

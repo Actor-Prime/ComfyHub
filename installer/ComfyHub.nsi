@@ -14,7 +14,7 @@ Unicode true
 ; ---------- 基本信息 ----------
 !define APP_NAME       "ComfyHub"
 !define APP_NAME_CN    "ComfyHub 多实例管理器"
-!define APP_VERSION    "0.8.57"
+!define APP_VERSION    "0.8.58"
 !define APP_PUBLISHER  "LeiMengStudio"
 !define APP_URL        "https://gitee.com/ActorPrime/ComfyHub"
 !define APP_URL_GH     "https://github.com/Actor-Prime/ComfyHub"
@@ -36,7 +36,7 @@ ShowUninstDetails show
 ; 静默更新时是否在装完后自动启动程序（由 /LAUNCH 置 1，见 .onInit / .onInstSuccess）
 Var LAUNCH_AFTER
 
-VIProductVersion "0.8.57.0"
+VIProductVersion "0.8.58.0"
 VIAddVersionKey "ProductName"     "${APP_NAME_CN}"
 VIAddVersionKey "FileDescription" "${APP_NAME_CN} 安装程序"
 VIAddVersionKey "FileVersion"     "${APP_VERSION}"
@@ -312,6 +312,8 @@ Section "Uninstall"
     DeleteRegKey HKCU "${UNINST_KEY}"                       ; 控制面板卸载项
     DeleteRegKey HKCU "Software\${APP_NAME}"                ; 安装器写的 InstallDir/Version
     DeleteRegKey HKCU "Software\${APP_PUBLISHER}\${APP_NAME}" ; QSettings 的 UI 状态
+    ; 开机自启项（2026-12-08）：只删自己的值，不动 Run 键（里面是别人的启动项）
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME}"
     ; 发布者父键只在"空"时删：同发布者将来若有别的产品不会被误伤
     DeleteRegKey /ifempty HKCU "Software\${APP_PUBLISHER}"
 

@@ -152,6 +152,15 @@ def main():
     if not _guard.try_acquire():
         return 0
 
+    # 开机自启路径自愈（2026-12-08）：用户把程序目录搬到别处后，注册表里还是旧路径，
+    # 表现就是「设置里明明开着，开机却不启动」，几乎查不出来。每次启动核对一次。
+    # 只在「已经开着」时动手，绝不替用户打开。
+    try:
+        from app import autostart as _autostart
+        _autostart.sync()
+    except Exception:
+        pass
+
     # 运行记录（2026-11-06）：会话流水 + 上次是否异常退出 + 卡死看门狗
     try:
         from app import runtime_log
@@ -177,7 +186,28 @@ def main():
                     pass
 
         _guard.activated.connect(_on_second_instance)
-        win.show()
+        # 开机自启（2026-12-08）：带 --autostart 启动时只留托盘图标，不弹窗口。
+        # 开机就甩一个满屏窗口出来会打断用户手头的事，行业惯例也是静默驻留。
+        # 托盘不可用（极端环境/无桌面会话）就退回正常显示 —— 绝不能出现
+        # 「进程在跑，但用户找不到窗口也找不到图标」。
+        _boot_hidden = False
+        if "--autostart" in sys.argv:
+            try:
+                from PySide6.QtWidgets import QSystemTrayIcon
+                _boot_hidden = (QSystemTrayIcon.isSystemTrayAvailable()
+                                and getattr(win, "tray", None) is not None
+                                and win.tray.isVisible())
+            except Exception:
+                _boot_hidden = False
+        if not _boot_hidden:
+            win.show()
+        else:
+            try:
+                win.tray.showMessage(
+                    "ComfyHub", "已在后台启动，点托盘图标打开",
+                    win.tray.MessageIcon.Information, 4000)
+            except Exception:
+                pass
         code = app.exec()
     except SystemExit:
         raise

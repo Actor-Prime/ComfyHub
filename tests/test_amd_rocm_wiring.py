@@ -101,7 +101,7 @@ def main():
     text = "\n".join(logs)
     check("install_torch_for_gpu 传 rocm-gfx1103 给 pip 层",
           calls == ["rocm-gfx1103"], str(calls))
-    check("日志说明多架构包体积（0.6~1.2 GB）", "0.6~1.2 GB" in text, text[:200])
+    check("日志说明多架构包体积（0.4~1.2 GB）", "0.4~1.2 GB" in text, text[:200])
     # mock 掉了 install_torch，看不到它内部的日志；这里只钉住「外层不再宣称
     # 要注入 HSA 伪装」，且明确说明用原生内核
     check("外层日志说明用原生内核、不再注入 HSA",

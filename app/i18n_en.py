@@ -2031,6 +2031,15 @@ EN_DICT = {
     # 「显存」已有（0.8.41 显卡卡副标题，同译 VRAM）；动态拼接的整句不入表，
     # 只入静态片段（GPU 使用率 / 显存），渲染时逐词 T()（§9.1）
     "显示显卡监控栏": "Show GPU monitor bar",
+    "启动": "Startup",
+    "开机时自动启动 ComfyHub": "Start ComfyHub when Windows starts",
+    "开机后只驻留托盘，不弹窗口；点托盘图标再打开。移动程序目录后会自动更正路径。":
+        "Stays in the system tray on boot without opening a window; "
+        "click the tray icon to open. The path is fixed automatically if "
+        "you move the program folder.",
+    "开发模式下不写入系统启动项（打包版可用）":
+        "Not written to Windows startup in dev mode (packaged build only)",
+    "设置开机自启失败：\n%s": "Failed to change the startup setting:\n%s",
     "显卡监控栏": "GPU monitor bar",
     "退出监控": "Quit monitor",
     "打开 ComfyHub": "Open ComfyHub",
