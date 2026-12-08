@@ -1,4 +1,4 @@
-APP_VERSION = "0.8.58"
+APP_VERSION = "0.8.59"
 
 # -*- coding: utf-8 -*-
 """配置管理：多实例配置持久化 + 自动探测本机 ComfyUI"""
@@ -239,6 +239,10 @@ _SETTINGS_DEFAULTS = {
     # 模型库「选装组件包」（2026-11-15 的 MiniMax H3 28.2 GB 清单）已于 0.8.47
     # 整体删除（客户：功能和相关模块都不要了）。老配置里残留的 show_comp_packs
     # 键原样留着不报错，也不再参与任何判定。
+    # 全局指定解释器（0.8.59）：空串 = 走 ComfyHub 共享便携 Python。
+    # 客户诉求是「留一个通道自己改版本」，但一键切换 Python 版本等于重建整个
+    # 环境（依赖全重装 + 每个版本各跑一遍回归），所以只给「指定已有 python.exe」。
+    "python_exe": "",
 }
 _SETTINGS_CLAMPS = {"remote_cleanup_days": (30, 1, 365),
                     "remote_cleanup_max_gb": (10, 1, 500)}
@@ -282,6 +286,16 @@ def _sanitize_settings(cfg: dict) -> bool:
         changed = True
     # 模型库选装组件包功能已于 0.8.47 整体删除（客户要求）。老配置里残留的
     # show_comp_packs 原样留着不报错，也不再参与任何判定。
+    # 全局指定解释器（0.8.59）：只做类型归一 + 去空白，**不校验文件是否存在**。
+    # 解释器可能装在移动硬盘、或者用户先填路径后插盘；配置阶段校验会让配置
+    # 永远存不进去。有效性检查放在真正使用的地方（向导 / 修复 / 设置页展示）。
+    _py = st.get("python_exe")
+    if not isinstance(_py, str):
+        st["python_exe"] = "" if _py is None else str(_py)
+        changed = True
+    elif _py != _py.strip():
+        st["python_exe"] = _py.strip()
+        changed = True
     return changed
 
 

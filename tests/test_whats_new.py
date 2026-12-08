@@ -9,6 +9,11 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# 0.8.59：whats_new 在 offscreen（无显示）下默认不弹——回归里几十个用例会构造
+# 主窗，模态 exec() 没人点「知道了」就把整条流水线卡死。本用例要验的正是
+# 「该不该弹」，所以显式放行（它自己拦掉 _show_dialog，不会真弹）。
+os.environ["COMFYHUB_WHATS_NEW_FORCE"] = "1"
+
 FAILS = []
 
 

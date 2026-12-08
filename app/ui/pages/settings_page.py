@@ -778,6 +778,41 @@ class SettingsPage(QWidget):
         # 保存按钮不再放在滚动内容里（2026-11-06 用户要求）：
         # 页面很长，滚到中间就看不到按钮了；改为页面底部常驻栏（见 _build 末尾）
         root.addSpacing(4)
+        # ---- 运行环境（0.8.59）----
+        # 客户诉求两条：①「我装的到底是哪个 Python、哪个 torch」看不到；
+        # ②高级用户想换解释器，只能重跑一遍安装向导。
+        # 所以这里只做「只读展示 + 指定解释器」。
+        # 明确不做「一键切换 Python 版本」：换版本等于重建整个环境
+        # （依赖全重装 + 每个版本各跑一遍全量回归），成本远超收益。
+        g_env = QGroupBox(T("运行环境"))
+        v_env = QVBoxLayout(g_env)
+        self.lb_env_py = QLabel("")
+        self.lb_env_torch = QLabel("")
+        self.lb_env_note = QLabel("")
+        for _lb in (self.lb_env_py, self.lb_env_torch, self.lb_env_note):
+            _lb.setStyleSheet("color:#9aa4b2;")
+            _lb.setWordWrap(True)
+            _lb.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            v_env.addWidget(_lb)
+        row_env = QHBoxLayout()
+        self.b_py_pick = QPushButton(T("指定解释器…"))
+        self.b_py_pick.setToolTip(
+            T("指定一个已有的 python.exe，新建实例和修复环境都会优先用它；"
+              "留空则用 ComfyHub 共享便携 Python"))
+        self.b_py_pick.clicked.connect(self._pick_python_exe)
+        self.b_py_clear = QPushButton(T("清除指定"))
+        self.b_py_clear.setToolTip(T("恢复成使用 ComfyHub 共享便携 Python"))
+        self.b_py_clear.clicked.connect(self._clear_python_exe)
+        self.b_py_refresh = QPushButton(T("刷新"))
+        self.b_py_refresh.clicked.connect(self._refresh_env_info)
+        row_env.addWidget(self.b_py_pick)
+        row_env.addWidget(self.b_py_clear)
+        row_env.addWidget(self.b_py_refresh)
+        row_env.addStretch(1)
+        v_env.addLayout(row_env)
+        root.addWidget(g_env)
+        self._refresh_env_info()
+
         g3 = QGroupBox("关于")
         v3 = QVBoxLayout(g3)
         # 版本号必须单独成一个控件：翻译是「控件树扫描 + 词表精确匹配」，
@@ -1404,7 +1439,10 @@ class SettingsPage(QWidget):
         弹出「有未保存修改」是 bug 不是功能。
         """
         for fn in ("_refresh_update_state", "_refresh_ai_profile",
-                   "_refresh_hf_label"):
+                   "_refresh_hf_label",
+                   # 运行环境三行（0.8.59）同样是拼出来的：版本号 + 后端 + 来源
+                   # 说明，整串查不到词表，切语言后要按新语言重算
+                   "_refresh_env_info"):
             f = getattr(self, fn, None)
             if callable(f):
                 try:
@@ -1476,6 +1514,99 @@ class SettingsPage(QWidget):
         except Exception:
             pass
         self.lb_upd_state.setText("　·　".join(parts))
+
+    # ---------- 运行环境（0.8.59）----------
+    def _shared_python_exe(self) -> str:
+        """ComfyHub 共享便携 Python 的路径（没装过就返回空串）"""
+        try:
+            from app import bootstrap
+            p = os.path.join(bootstrap.tools_root(), "python", "python.exe")
+        except Exception:                        # noqa: BLE001
+            return ""
+        return p if os.path.isfile(p) else ""
+
+    def _env_python_exe(self) -> str:
+        """当前实际会用的解释器：指定优先，其次共享便携版（指定失效则回落）"""
+        py = str((self.cfg.get("settings") or {}).get("python_exe") or "").strip()
+        if py and os.path.isfile(py):
+            return py
+        return self._shared_python_exe()
+
+    def _refresh_env_info(self):
+        """刷新三行只读文案（读文件，不 import torch，毫秒级）"""
+        from app import env_probe
+        st = self.cfg.get("settings") or {}
+        want = str(st.get("python_exe") or "").strip()
+        py = self._env_python_exe()
+        if want and not os.path.isfile(want):
+            self.lb_env_note.setText(
+                T("⚠ 指定的解释器不存在：{p}（已临时回落到共享便携 Python）").format(p=want))
+        elif want:
+            self.lb_env_note.setText(
+                T("✔ 正在使用你指定的解释器（不是 ComfyHub 安装的，卸载 ComfyHub 不会删它）"))
+        else:
+            self.lb_env_note.setText(
+                T("未指定解释器 → 用 ComfyHub 共享便携 Python（所有实例共用，装一次全用）"))
+        if not py:
+            self.lb_env_py.setText(T("Python：未安装（首次安装时会自动下载便携版）"))
+            self.lb_env_torch.setText(T("PyTorch：—"))
+            return
+        ver = env_probe.python_version(py) or T("版本未知")
+        self.lb_env_py.setText(f"Python：{ver}\n{py}")
+        meta = env_probe.torch_meta(py)
+        if not meta.get("found"):
+            self.lb_env_torch.setText(T("PyTorch：未安装（新建实例时会装）"))
+            return
+        b = meta.get("backend") or env_probe.CPU
+        if b == env_probe.ROCM:
+            tail = f"ROCm {meta.get('hip')}"
+        elif b == env_probe.CUDA:
+            tail = f"CUDA {meta.get('cuda')}"
+        else:
+            tail = T("CPU 版（没有 GPU 加速）")
+        self.lb_env_torch.setText(f"PyTorch：{meta.get('version')} · {tail}")
+
+    def _pick_python_exe(self):
+        """选一个已有 python.exe 存进配置；不做版本切换（那要重建整个环境）"""
+        cur = self._env_python_exe()
+        start = os.path.dirname(cur) if cur else os.path.expanduser("~")
+        path, _ = QFileDialog.getOpenFileName(
+            self, T("选择 Python 解释器"), start,
+            "python.exe (*.exe);;所有文件 (*.*)")
+        if not path:
+            return
+        if os.path.basename(path).lower() != "python.exe":
+            QMessageBox.warning(self, "ComfyHub",
+                                T("请选择 python.exe 文件（如 …\\python\\python.exe）。"))
+            return
+        # 选一个裸 Python（没装 torch）也能指定，但必须先说清后果：
+        # 新建实例会把依赖装进它，若它是系统 Python 或别的软件在用的，会互相影响
+        from app import env_probe
+        if not env_probe.torch_meta(path).get("found"):
+            r = QMessageBox.question(
+                self, "ComfyHub",
+                T("这个解释器里没有装 PyTorch。\n\n"
+                  "继续指定的话，新建实例时会把依赖装进它；"
+                  "如果它是系统 Python 或别的软件正在用的，可能影响那些程序。\n\n"
+                  "仍然使用它吗？"),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if r != QMessageBox.Yes:
+                return
+        st = self.cfg.setdefault("settings", {})
+        st["python_exe"] = path
+        save_config(self.cfg)
+        self._refresh_env_info()
+        show_toast(self.window(), T("已指定解释器"), "ok")
+
+    def _clear_python_exe(self):
+        st = self.cfg.setdefault("settings", {})
+        if not str(st.get("python_exe") or "").strip():
+            self._refresh_env_info()
+            return
+        st["python_exe"] = ""
+        save_config(self.cfg)
+        self._refresh_env_info()
+        show_toast(self.window(), T("已恢复用共享便携 Python"), "ok")
 
     def _save_update_prefs(self, *_):
         st = self.cfg.setdefault("settings", {})

@@ -159,3 +159,92 @@ def fix_title(idx: int, backend: str = CPU) -> str:
     """「正在修复：xxx」里的 xxx（第 3 项按后端叫 ROCm / CUDA）"""
     names = {0: "GIT", 1: "Python", 3: accel_title(backend)}
     return names.get(idx, "环境")
+
+
+# ---------------- 运行环境只读展示（0.8.59）----------------
+# 为什么要「读文件」而不是「import torch 问它」：
+#   torch 的 import 是 3~10 秒（要加载 DLL、初始化 HIP/CUDA 运行时），
+#   设置页一打开就卡这么久用户会以为软件死了。而 torch 的版本号、hip、
+#   cuda 三个字段就明写在 `Lib/site-packages/torch/version.py` 里，
+#   正则读一遍是毫秒级，且**不会触发任何运行时初始化**（装坏的 torch
+#   也能读出版本号——这正是客户最需要看到的信息）。
+# torch/version.py 有两种写法（2026-12-09 实测踩到）：
+#   cuda = '13.0'                    ← 老版本 / 无类型标注
+#   cuda: Optional[str] = '13.0'     ← torch 2.9+ 起加了标注
+# 只匹配第一种会把 cu130 的 torch 判成「CPU 版」，正是客户投诉过的
+# 「明明是 CUDA 版却显示 CPU」。所以中间的 `: 类型` 必须可选。
+_TORCH_VER_RE = r"^{name}\s*(?::\s*[^=\n]+)?=\s*['\"]([^'\"]*)['\"]"
+
+
+def _read_assign(text: str, name: str) -> str:
+    """从 version.py 里取一个赋值（`cuda = None` 要读成空串而不是 "None"）"""
+    import re
+    m = re.search(_TORCH_VER_RE.format(name=name), text, re.M)
+    return m.group(1).strip() if m else ""
+
+
+def torch_meta(python_exe: str) -> dict:
+    """解释器 → torch 版本信息（不 import torch，毫秒级）
+
+    返回 {found, version, hip, cuda, backend, torch_dir}；
+    found=False 表示这个解释器里没装 torch（或路径不对）。
+    """
+    import os
+    exe = str(python_exe or "").strip()
+    if not exe:
+        return {"found": False, "version": "", "hip": "", "cuda": "",
+                "backend": "", "torch_dir": ""}
+    # 两种布局都要认：
+    #   · 便携 Python / 整合包 → <python 目录>/Lib/site-packages
+    #   · venv → <venv>/Lib/site-packages（exe 在 <venv>/Scripts 里）
+    base = os.path.dirname(exe)
+    if os.path.basename(base).lower() in ("scripts", "bin"):
+        base = os.path.dirname(base)
+    cands = [os.path.join(base, "Lib", "site-packages", "torch")]
+    # Linux/macOS 或部分嵌入式布局：lib/pythonX.Y/site-packages
+    lib = os.path.join(base, "lib")
+    if os.path.isdir(lib):
+        try:
+            for d in sorted(os.listdir(lib)):
+                if d.startswith("python"):
+                    cands.append(os.path.join(lib, d, "site-packages", "torch"))
+        except OSError:
+            pass
+    tdir = next((c for c in cands
+                 if os.path.isfile(os.path.join(c, "version.py"))), cands[0])
+    vfile = os.path.join(tdir, "version.py")
+    if not os.path.isfile(vfile):
+        return {"found": False, "version": "", "hip": "", "cuda": "",
+                "backend": "", "torch_dir": tdir}
+    try:
+        with open(vfile, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read(4096)
+    except OSError:
+        return {"found": False, "version": "", "hip": "", "cuda": "",
+                "backend": "", "torch_dir": tdir}
+    ver = _read_assign(text, "__version__")
+    hip = _read_assign(text, "hip")
+    cuda = _read_assign(text, "cuda")
+    # `cuda = None` 在文件里是裸 None（没有引号），正则匹配不到 → 空串，
+    # 正好被 accel_backend 当 CPU 处理（0.8.55「CUDA cpu」误判的老坑）
+    return {"found": bool(ver), "version": ver, "hip": hip, "cuda": cuda,
+            "backend": accel_backend(hip, cuda) if ver else "",
+            "torch_dir": tdir}
+
+
+def python_version(python_exe: str, timeout: float = 8.0) -> str:
+    """解释器版本串（3.13.16）；只起 python 本体，不 import 任何三方包"""
+    import os
+    import subprocess
+    exe = str(python_exe or "").strip()
+    if not exe or not os.path.isfile(exe):
+        return ""
+    try:
+        r = subprocess.run(
+            [exe, "-s", "-c",
+             "import sys;print('%d.%d.%d' % sys.version_info[:3])"],
+            capture_output=True, text=True, timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return (r.stdout or "").strip().splitlines()[-1].strip() if r.stdout else ""
+    except Exception:                            # noqa: BLE001
+        return ""

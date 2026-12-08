@@ -123,6 +123,20 @@ def maybe_show(parent=None) -> bool:
         except Exception:
             pass
 
+    # 无显示环境（offscreen）不弹：这是纯信息弹窗，模态 exec() 在没有人能点
+    # 「知道了」的环境里会把调用方永久卡住。
+    # 2026-12-09 实测：版本号一升（0.8.58 → 0.8.59）+ 新增 RELEASE 文档，
+    # 所有「构造主窗」的用例立刻挂在 whats_new 的弹窗上（test_close_behavior
+    # 单独跑 9 分钟不退出），而且**不是每次都能复现**——取决于本机 config 里
+    # last_version 是否已经跟上，属于典型的「换个机器就变红」的假失败。
+    # 判据用 QT_QPA_PLATFORM 而不是 sys.argv：真实桌面运行永远不是 offscreen。
+    # 需要验证「弹不弹」的用例（tests/test_whats_new.py）用
+    # COMFYHUB_WHATS_NEW_FORCE=1 显式放行，它自己会拦掉 _show_dialog。
+    _force = str(os.environ.get("COMFYHUB_WHATS_NEW_FORCE", "")).strip() == "1"
+    if not _force and str(os.environ.get("QT_QPA_PLATFORM", "")).lower() == "offscreen":
+        _commit()
+        return False
+
     # 首次安装（无记录）/ 同版本 / 降级：不弹，直接刷新记录
     if not old or ver_key(old) >= ver_key(APP_VERSION):
         _commit()

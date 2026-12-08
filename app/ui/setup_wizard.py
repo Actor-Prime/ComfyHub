@@ -1049,6 +1049,18 @@ class SetupWizard(QWizard):
                 self.cb_python.addItem(
                     f"[{self._classify_py(cand)}] 使用已有: {cand}", userData=cand)
                 seen.add(os.path.normcase(cand))
+        # ★ 全局指定解释器（0.8.59）：设置页「运行环境 → 指定解释器」存的那个，
+        #   作为默认选项并预选。优先级：本次向导手动选的 > 设置页指定的 >
+        #   自动推断（共享便携 / 实例自带）。
+        #   为什么预选而不是只加一项：客户在设置里指定过，就是希望「以后都先用它」，
+        #   每次进向导还要自己再挑一遍等于白设。
+        _want_py = str((self._parent_cfg.get("settings") or {}).get("python_exe") or "").strip()
+        _want_ok = bool(_want_py and os.path.isfile(_want_py)
+                        and os.path.normcase(_want_py) not in seen)
+        if _want_ok:
+            self.cb_python.addItem(
+                f"[设置] 使用指定解释器: {_want_py}", userData=_want_py)
+            seen.add(os.path.normcase(_want_py))
         # ★ 选择新增（2026-10-30 用户要求）：浏览添加任意 python.exe——
         #   比如另一个实例里的 F:\ComfyUI_windows_portable\python_embeded\python.exe。
         #   userData="__add__" 是哨兵：选中即弹文件选择器，选完插入真实项并选中
@@ -1114,6 +1126,11 @@ class SetupWizard(QWizard):
             self._update_py_chip(ud)
 
         self.cb_python.currentIndexChanged.connect(_sync_py_path)
+        # 设置页指定过解释器 → 直接选中它（此时信号已接好，路径与 chip 会同步）
+        if _want_ok:
+            _i = self.cb_python.findData(_want_py)
+            if _i >= 0:
+                self.cb_python.setCurrentIndex(_i)
         _sync_py_path()
 
         self.cb_mirror = QComboBox()

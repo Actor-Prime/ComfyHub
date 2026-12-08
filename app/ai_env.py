@@ -42,36 +42,24 @@ def _gpu_text() -> str:
 
 
 def _torch_text(python_exe: str) -> str:
-    """torch 版本与构建变体（只读 version.py，不 import torch）"""
+    """torch 版本与构建变体（只读 version.py，不 import torch）
+
+    2026-12-09：解析逻辑统一到 `env_probe.torch_meta`。原来这里自己按行
+    startswith 匹配，`cuda = '13.0'` 和 `cuda: Optional[str] = '13.0'`
+    两种写法各写一套判断，改一处忘一处就会把 CUDA 版说成 CPU 版
+    （客户投诉过「明明是 CUDA 却显示 CPU」）。现在只有一份实现。
+    """
     if not python_exe or not os.path.isfile(python_exe):
         return ""
-    vp = os.path.join(os.path.dirname(os.path.abspath(python_exe)),
-                      "Lib", "site-packages", "torch", "version.py")
-    if not os.path.isfile(vp):
-        return ""
-    ver, cuda, hip = "", "", ""
-    try:
-        with open(vp, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                s = line.strip().replace(" ", "")
-                if s.startswith("__version__=") and not ver:
-                    ver = s.split("=", 1)[-1].strip().strip("\"'")
-                elif not cuda and (s.startswith("cuda=") or s.startswith("cuda:")):
-                    v = s.split("=", 1)[-1].strip().strip("\"'")
-                    cuda = "" if v in ("None", "") else v
-                elif not hip and (s.startswith("hip=") or s.startswith("hip:")):
-                    # ROCm 版 torch 的 version.py 有 hip=、cuda= 是 None：
-                    # 不读这一个字段就会把 AMD 机器的 ROCm 版说成「CPU 版」
-                    v = s.split("=", 1)[-1].strip().strip("\"'")
-                    hip = "" if v in ("None", "") else v
-    except Exception:
-        return ""
+    from app import env_probe
+    m = env_probe.torch_meta(python_exe)
+    ver = m.get("version") or ""
     if not ver:
         return ""
-    if hip:
-        return f"torch {ver}（ROCm {hip}）"
-    if cuda:
-        return f"torch {ver}（CUDA {cuda}）"
+    if m.get("hip"):
+        return f"torch {ver}（ROCm {m['hip']}）"
+    if m.get("cuda"):
+        return f"torch {ver}（CUDA {m['cuda']}）"
     return f"torch {ver}（CPU 版）"
 
 

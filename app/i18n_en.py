@@ -2588,3 +2588,47 @@ EN_DICT.update({
     "config.json 读取失败，无法注入 tool.url":
         "config.json could not be read, so tool.url cannot be injected",
 })
+
+# ---------- settings_page.py：运行环境 / 指定解释器（0.8.59）----------
+# 客户诉求「我装的到底是哪个 Python、哪个 torch」+「想自己换解释器」。
+# 这一组全是设置页新增的只读文案与按钮，整句进表（拼接行由 retranslate 重算）。
+EN_DICT.update({
+    "运行环境": "Runtime",
+    "指定解释器…": "Use existing interpreter…",
+    "指定一个已有的 python.exe，新建实例和修复环境都会优先用它；"
+    "留空则用 ComfyHub 共享便携 Python":
+        "Point ComfyHub at an existing python.exe; new instances and repairs "
+        "will prefer it. Leave empty to use ComfyHub's shared portable Python.",
+    "清除指定": "Clear",
+    "恢复成使用 ComfyHub 共享便携 Python":
+        "Go back to ComfyHub's shared portable Python",
+    "⚠ 指定的解释器不存在：{p}（已临时回落到共享便携 Python）":
+        "⚠ The specified interpreter is missing: {p} "
+        "(temporarily falling back to the shared portable Python)",
+    "✔ 正在使用你指定的解释器（不是 ComfyHub 安装的，卸载 ComfyHub 不会删它）":
+        "✔ Using the interpreter you specified (ComfyHub did not install it, "
+        "so uninstalling ComfyHub will not delete it)",
+    "未指定解释器 → 用 ComfyHub 共享便携 Python（所有实例共用，装一次全用）":
+        "No interpreter specified → using ComfyHub's shared portable Python "
+        "(shared by all instances, installed once)",
+    "Python：未安装（首次安装时会自动下载便携版）":
+        "Python: not installed (the portable build is downloaded on first install)",
+    "PyTorch：—": "PyTorch: —",
+    "PyTorch：未安装（新建实例时会装）":
+        "PyTorch: not installed (installed when you create an instance)",
+    "版本未知": "unknown version",
+    "CPU 版（没有 GPU 加速）": "CPU build (no GPU acceleration)",
+    "选择 Python 解释器": "Select Python interpreter",
+    "请选择 python.exe 文件（如 …\\python\\python.exe）。":
+        "Please pick a python.exe file (for example …\\python\\python.exe).",
+    "这个解释器里没有装 PyTorch。\n\n"
+    "继续指定的话，新建实例时会把依赖装进它；"
+    "如果它是系统 Python 或别的软件正在用的，可能影响那些程序。\n\n"
+    "仍然使用它吗？":
+        "This interpreter has no PyTorch installed.\n\n"
+        "If you continue, new instances will install dependencies into it. "
+        "If it is your system Python or one used by other software, those "
+        "programs may be affected.\n\nUse it anyway?",
+    "已指定解释器": "Interpreter set",
+    "已恢复用共享便携 Python": "Back to the shared portable Python",
+})

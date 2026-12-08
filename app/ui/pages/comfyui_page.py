@@ -2001,13 +2001,39 @@ class ComfyuiPage(QWidget):
                                     "当前没有可删除的实例。\n"
                                     "点右上角「＋ 添加 ComfyUI」先添加一个。")
             return
-        path = inst.get("comfyui_path", "")
+        path = str(inst.get("comfyui_path") or "")
+        # ★ 2026-12-08 客户现场：远程实例点「彻底删除」→ 弹「目录不存在」→ 删不掉。
+        #   根因：远程实例根本没有本地目录（它是 HTTP 连过去的），但删除流程只有
+        #   「本地目录」一种形态，路径校验一失败就 return，用户在弹窗里怎么点都出不来。
+        #   同一个死路还有第二种触发：本地实例的目录被用户手动删/移走了。
+        #   所以按「有没有本地文件可删」分三态，而不是按「是不是本地实例」硬分。
+        is_remote = str(inst.get("kind") or "") == "remote"
+        has_files = bool(path) and os.path.isdir(path)
         box = QMessageBox(self)
         box.setWindowTitle("删除实例")
-        box.setText(f"实例「{inst.get('name')}」\n根目录：{path}\n\n选择删除方式：")
-        b_keep = box.addButton("仅移出管理", QMessageBox.AcceptRole)
-        b_del = box.addButton("彻底删除（含磁盘文件）", QMessageBox.DestructiveRole)
-        box.addButton("取消", QMessageBox.RejectRole)
+        if is_remote:
+            box.setText(
+                f"实例「{inst.get('name')}」是远程连接，本机没有它的文件。\n"
+                f"地址：{inst.get('base_url') or '（未填）'}\n\n"
+                "将从本机管理列表移除，不影响远端的 ComfyUI 服务。")
+            b_keep = box.addButton("移出管理", QMessageBox.AcceptRole)
+            box.addButton("取消", QMessageBox.RejectRole)
+            b_del = None
+        elif not has_files:
+            box.setText(
+                f"实例「{inst.get('name')}」\n"
+                f"根目录：{path or '（空）'}\n\n"
+                "该目录已不存在（可能被手动删除或移动），没有磁盘文件可删。\n"
+                "可以把这条记录从管理列表移除。")
+            b_keep = box.addButton("移出管理", QMessageBox.AcceptRole)
+            box.addButton("取消", QMessageBox.RejectRole)
+            b_del = None
+        else:
+            box.setText(f"实例「{inst.get('name')}」\n根目录：{path}\n\n选择删除方式：")
+            b_keep = box.addButton("仅移出管理", QMessageBox.AcceptRole)
+            b_del = box.addButton("彻底删除（含磁盘文件）",
+                                  QMessageBox.DestructiveRole)
+            box.addButton("取消", QMessageBox.RejectRole)
         box.exec()
         clicked = box.clickedButton()
         # 删实例前先收掉它的隧道与运行期基址覆盖（PRD C5 / 边界 #20）：
@@ -2015,12 +2041,16 @@ class ComfyuiPage(QWidget):
         if clicked in (b_keep, b_del):
             self._drop_remote_resources(inst)
         if clicked is b_keep:
-            self.mainwin.procs.get(inst).stop()
+            # 远程实例没有本地进程，stop() 是空操作；异常也不能挡住「移出管理」
+            try:
+                self.mainwin.procs.get(inst).stop()
+            except Exception:               # noqa: BLE001
+                pass
             self.cfg["instances"].remove(inst)
             save_config(self.cfg)
             self.mainwin._sync_instances()
             self.load_current()
-        elif clicked is b_del:
+        elif b_del is not None and clicked is b_del:
             self._delete_files(inst)
 
     def _drop_remote_resources(self, inst: dict):
@@ -2071,9 +2101,27 @@ class ComfyuiPage(QWidget):
         """彻底删除（全异步，不卡 UI）：
         停进程 → 后台算体积 → 确认框 → 后台删除 → 移出管理"""
         import shutil
-        path = inst.get("comfyui_path", "")
+        path = str(inst.get("comfyui_path") or "")
         if not os.path.isdir(path):
-            QMessageBox.warning(self, "ComfyHub", f"目录不存在：\n{path}")
+            # 正常路径已在 _delete 里按三态拦过（远程 / 目录丢失 / 正常），
+            # 走到这里说明是别的入口直接调进来的。即便如此也不能把用户钉死：
+            # 没有文件可删，就只把这条记录移出管理。
+            QMessageBox.information(
+                self, "ComfyHub",
+                f"该实例没有可删除的本地目录：\n{path or '（空）'}\n\n"
+                "将只从管理列表移除。")
+            try:
+                self.mainwin.procs.get(inst).stop()
+            except Exception:               # noqa: BLE001
+                pass
+            if inst in self.cfg["instances"]:
+                self.cfg["instances"].remove(inst)
+                save_config(self.cfg)
+            try:
+                self.mainwin._sync_instances()
+                self.load_current()
+            except Exception:               # noqa: BLE001
+                pass
             return
         self.mainwin.procs.get(inst).stop()
         self.b_del.setEnabled(False)
